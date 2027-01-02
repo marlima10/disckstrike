@@ -3,6 +3,7 @@ import { CheckError } from './check.mjs';
 
 export const RECOVERY = /senha/i;
 const VERIFICATION = /verifi/i;
+export const INVITATION = /atualize sua conta/i;
 const DEFAULT_SERVER = 'mailpit';
 // Only the persistent staging has a mailbox with an address and a password.
 const { MAILBOX_URL, MAILBOX_LOGIN } = process.env;
@@ -22,23 +23,41 @@ export async function messagesTo(address, server = DEFAULT_SERVER) {
   return messages;
 }
 
+/** The links in the messages that already arrived, from the newest to the oldest. */
+export async function linksSentTo(address, subject, server = DEFAULT_SERVER) {
+  const matching = (await messagesTo(address, server)).filter((message) => subject.test(message.Subject));
+  const messages = await Promise.all(matching.map(({ ID }) => get(server, `/message/${ID}`)));
+  return messages.map(({ Text }) => /https:\/\/\S+/.exec(Text)[0]);
+}
+
 /** The link in the only message sent to this address whose subject matches. */
 export async function linkSentTo(address, subject, server = DEFAULT_SERVER) {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const matching = (await messagesTo(address, server)).filter((message) => subject.test(message.Subject));
-    if (matching.length > 1) throw new CheckError(`Mais de uma mensagem para ${address}.`);
-    if (matching.length === 1) {
-      const { Text } = await get(server, `/message/${matching[0].ID}`);
-      return /https:\/\/\S+/.exec(Text)[0];
-    }
+    const links = await linksSentTo(address, subject, server);
+    if (links.length > 1) throw new CheckError(`Mais de uma mensagem para ${address}.`);
+    if (links.length === 1) return links[0];
     await sleep(250);
   }
   throw new CheckError(`Nenhuma mensagem esperada para ${address}.`);
 }
 
-/** Opens the confirmation link and accepts it, as Keycloak asks when the browser is another one. */
-export async function confirmEmail(browser, { email }) {
-  const page = await browser.open(await linkSentTo(email, VERIFICATION));
+/** Opens the confirmation link and accepts it. */
+export function confirmEmail(browser, { email }) {
+  return openLink(browser, email, VERIFICATION);
+}
+
+/** Opens the invitation and accepts it, up to the page that asks for the first password. */
+export function openInvitation(browser, { email }) {
+  return openLink(browser, email, INVITATION);
+}
+
+async function openLink(browser, email, subject) {
+  return acceptLink(browser, await linkSentTo(email, subject));
+}
+
+/** Keycloak asks before going on, because the browser is another one. */
+export async function acceptLink(browser, link) {
+  const page = await browser.open(link);
   const [, accept] = /href="([^"]*\/login-actions\/action-token[^"]*)"/.exec(page.html) ?? [];
   return accept ? browser.open(accept.replaceAll('&amp;', '&')) : page;
 }

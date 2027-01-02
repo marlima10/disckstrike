@@ -1,0 +1,10 @@
+# Mailpit asks for the password.
+server {
+    listen ${HTTPS_PORT} ssl;
+    server_name mail.loop-arena.localhost;
+    set $mailbox http://mailpit:8025;
+
+    location / {
+        proxy_pass $mailbox;
+    }
+}

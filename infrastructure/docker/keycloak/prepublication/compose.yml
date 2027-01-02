@@ -35,6 +35,8 @@ services:
       - "127.0.0.1:${PREPUB_KEYCLOAK_PORT:-8082}:8080"
     volumes:
       - ./realm.json:/opt/keycloak/data/import/discstrike-realm.json:ro
+      # Named by the password policy of the realm.
+      - ./password-blacklists:/opt/keycloak/data/password-blacklists:ro
     depends_on:
       postgres:
         condition: service_healthy

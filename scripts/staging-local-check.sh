@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Valida a homologação local em execução: saúde, isolamento, contas, e-mail local, partida, backup e restauração.
 # Cria contas sintéticas, removidas no final, e uma cópia temporária do ambiente. Não reinicia nem altera o original.
-# Leva de 4 a 5 minutos. Guia: docs/DEVOPS.md, "Homologação local persistente"
+# Leva cerca de 3 minutos; um deles é a espera pelo fim do bloqueio. Guia: docs/DEVOPS.md, "Homologação local persistente"
 set -euo pipefail
 umask 077
 
-PROJECT=discstrike-staging-local
+PROJECT="${LOOP_ARENA_STAGING_PROJECT:-discstrike-staging-local}"
 DOMAIN=loop-arena.localhost
 RUN_ID="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 COPY="$PROJECT-restored-$RUN_ID"
 # Away from the network of the original, which keeps running.
-COPY_NETWORK=10.213.88
+COPY_NETWORK="${RESTORED_IDENTITY_NETWORK:-10.213.88}"
 # Git Bash would rewrite the paths meant for the containers.
 export MSYS_NO_PATHCONV=1
+# shellcheck source=scripts/staging-client.sh
+source "$(dirname "${BASH_SOURCE[0]}")/staging-client.sh"
 
 fail() {
     echo "FALHA: $*" >&2
@@ -24,14 +26,6 @@ step() {
     echo "== $*"
 }
 
-native_path() {
-    if command -v cygpath >/dev/null; then cygpath --mixed "$1"; else echo "$1"; fi
-}
-
-setting() {
-    sed -n "s/^$1=//p" "$SETTINGS/staging.env"
-}
-
 original() {
     scripts/staging-local.sh compose "$@"
 }
@@ -39,7 +33,7 @@ original() {
 # The same services and secrets, on the restored volumes. Exported values win over the env file.
 restored() {
     POSTGRES_VOLUME="$COPY-db" IDENTITY_VOLUME="$COPY-identity" LOCAL_PUBLISHED_PORT=0 \
-        LOCAL_IDENTITY_NETWORK="$COPY_NETWORK" scripts/staging-local.sh compose --project-name "$COPY" "$@"
+        IDENTITY_NETWORK="$COPY_NETWORK" scripts/staging-local.sh compose --project-name "$COPY" "$@"
 }
 
 remove_accounts() {
@@ -79,16 +73,6 @@ finish() {
     exit "$status"
 }
 
-# run_tests <compose project> <file>: a client that only trusts this CA, next to the gateway.
-run_tests() {
-    docker run --rm --log-driver none --network "$1_front" --user node \
-        --volume "$ROOT/infrastructure/docker/keycloak/prepublication/tests:/tests:ro" --volume "$WORK:/work" \
-        --volume "$CA_FILE:/ca.crt:ro" --workdir /tests --env NODE_EXTRA_CA_CERTS=/ca.crt --env PUBLIC_HTTPS=true \
-        --env KEYCLOAK_URL --env APP_BASE_URL --env MAILBOX_URL --env MAILBOX_LOGIN --env RUN_ID --env PLAYER_PASSWORD \
-        --env LOGIN_FAILURE_LIMIT --env LOGIN_LOCKOUT_SECONDS --env RECORD_FILE=/work/match.json \
-        node:24.19.0-trixie-slim node --test --test-reporter=spec "$2"
-}
-
 # The curl of Windows needs the converted /dev/null.
 http_status() {
     env -u MSYS_NO_PATHCONV curl --silent --max-time 15 --path-as-is --output /dev/null --write-out '%{http_code}' \
@@ -107,19 +91,11 @@ check_certificate() {
     echo "ok  HTTPS aceito só por quem recebe a CA local, e só nos três endereços"
 }
 
-check_identity_routes() {
-    local path status
-    for path in / /admin/ /admin/master/console/ /admin/realms/discstrike /realms/master \
-        /realms/master/protocol/openid-connect/auth /realms/discstrike /realms/discstrike/account/ \
-        /realms/discstrike/clients-registrations/openid-connect /metrics /health /health/ready \
-        /resources/../admin/ /resources/%2e%2e/admin/ '/resources/..;/admin/' \
-        /realms/discstrike/login-actions/../../master/account /realms/discstrike/login-actions/..%2f..%2fmaster; do
-        status="$(http_status --cacert "$CA_FILE" --ssl-revoke-best-effort "$KEYCLOAK_URL$path")"
-        [[ "$status" == 404 || "$status" == 400 ]] || fail "o gateway respondeu $status em $path."
-    done
+check_mailbox_password() {
+    local status
     status="$(http_status --cacert "$CA_FILE" --ssl-revoke-best-effort "$MAILBOX_URL/api/v1/messages")"
     [[ "$status" == 401 ]] || fail "a caixa de e-mail respondeu $status sem senha."
-    echo "ok  administração, realm master, conta, métricas e saúde do Keycloak fechados; caixa de e-mail com senha"
+    echo "ok  caixa de e-mail com senha"
 }
 
 # A refused login is logged with the address of the client, which shows whether a forged header was believed.
@@ -140,6 +116,16 @@ check_trusted_proxy() {
     echo "ok  endereço forjado ignorado, pelo gateway e por outro contêiner"
 }
 
+check_invitations() {
+    local other="staging-$RUN_ID-outra@players.example.test"
+    # Twice for the last one, as when the first link expires.
+    invite a b c e e
+    if scripts/keycloak-invite.sh "$PROJECT" "staging-$RUN_ID-a" "$other" Pessoa Sintética >/dev/null 2>&1; then
+        fail "um convite trocou o e-mail de uma conta existente."
+    fi
+    echo "ok  convites enviados e reenviados pelo administrador; o e-mail de uma conta existente não muda"
+}
+
 backup_all() {
     local backups="$SETTINGS/backups"
     scripts/staging-db.sh backup "$PROJECT" "$backups" | tee "$WORK/game.txt"
@@ -152,10 +138,21 @@ backup_path() {
 }
 
 restore_all() {
-    DB_PASSWORD="$(setting DB_PASSWORD)" scripts/staging-db.sh restore "$(backup_path game)" "$COPY-db"
+    local game
+    DB_PASSWORD="$(setting DB_PASSWORD)" scripts/staging-db.sh restore "$(backup_path game)" "$COPY-db" \
+        >"$WORK/restore-game.txt" 2>&1 &
+    game=$!
     # The identity database has about a hundred tables; the script already compared all of them.
     DATABASE=keycloak DB_PASSWORD="$(setting PREPUB_KEYCLOAK_DB_PASSWORD)" \
-        scripts/staging-db.sh restore "$(backup_path identity)" "$COPY-identity" | grep -v '|[0-9]*|'
+        scripts/staging-db.sh restore "$(backup_path identity)" "$COPY-identity" | grep -v '|[0-9]*|' || {
+        wait "$game" || true
+        fail "o banco da identidade não foi restaurado."
+    }
+    wait "$game" || {
+        cat "$WORK/restore-game.txt" >&2
+        fail "o banco do jogo não foi restaurado."
+    }
+    cat "$WORK/restore-game.txt"
 }
 
 check_logs_without_secrets() {
@@ -176,7 +173,6 @@ check_logs_without_secrets() {
     echo "ok  nenhuma senha, link ou código nos logs dos serviços"
 }
 
-ROOT="$(native_path "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")"
 cd "$ROOT"
 SETTINGS="$(scripts/staging-local.sh home)"
 [[ -f "$SETTINGS/staging.env" ]] || fail "o ambiente não existe. Execute scripts/staging-local.sh init e up."
@@ -188,24 +184,23 @@ trap 'exit 143' TERM
 
 export CA_FILE="$SETTINGS/tls/ca.crt" BACKUP_PASSPHRASE_FILE="$SETTINGS/backup.pass"
 PORT="$(setting LOCAL_HTTPS_PORT)"
-export RUN_ID APP_BASE_URL KEYCLOAK_URL MAILBOX_URL="https://mail.$DOMAIN:$PORT" MAILBOX_LOGIN PLAYER_PASSWORD
-export LOGIN_FAILURE_LIMIT LOGIN_LOCKOUT_SECONDS
-APP_BASE_URL="$(setting APP_BASE_URL)"
-KEYCLOAK_URL="$(setting PREPUB_KEYCLOAK_URL)"
-MAILBOX_LOGIN="$(setting LOCAL_MAILBOX_USER):$(setting LOCAL_MAILBOX_PASSWORD)"
-PLAYER_PASSWORD="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-LOGIN_FAILURE_LIMIT="$(setting PREPUB_LOGIN_FAILURE_LIMIT)"
-LOGIN_LOCKOUT_SECONDS="$(setting PREPUB_LOGIN_LOCKOUT_SECONDS)"
+prepare_client
 
 step "HTTPS, saúde, métricas e isolamento"
 check_certificate
-check_identity_routes
+check_mailbox_password
+scripts/staging-gateway-check.sh "$APP_BASE_URL" "$KEYCLOAK_URL"
 check_trusted_proxy
 scripts/staging-smoke.sh "$PROJECT" "$APP_BASE_URL"
 
 step "Contas, e-mail local e partida"
 ACCOUNTS_CREATED=1
-run_tests "$PROJECT" staging.test.mjs || fail "os testes de contas e partida não passaram."
+check_invitations
+run_client "$PROJECT" staging.test.mjs || fail "os testes de contas e partida não passaram."
+if (invite b) >/dev/null 2>&1; then
+    fail "um convite foi aceito para uma conta que já tem senha."
+fi
+echo "ok  quem já tem senha não recebe outro convite"
 
 step "Backup com o ambiente em uso"
 backup_all
@@ -214,8 +209,11 @@ step "Restauração em volumes novos"
 restore_all
 
 step "Ambiente temporário com os dados restaurados"
-restored up --detach --no-build --wait --wait-timeout 300 >/dev/null 2>&1 || fail "o ambiente restaurado não iniciou."
-run_tests "$COPY" staging-recovery.test.mjs || fail "os dados restaurados não funcionam no jogo."
+restored up --detach --no-build --wait --wait-timeout 300 >"$WORK/restored.log" 2>&1 || {
+    grep -i 'error\|unhealthy' "$WORK/restored.log" >&2 || true
+    fail "o ambiente restaurado não iniciou."
+}
+run_client "$COPY" staging-recovery.test.mjs || fail "os dados restaurados não funcionam no jogo."
 
 step "Logs"
 check_logs_without_secrets
