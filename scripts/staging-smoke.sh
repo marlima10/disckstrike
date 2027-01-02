@@ -2,6 +2,8 @@
 # Confere a saúde, as métricas, os logs e o isolamento de uma homologação em execução. Só faz leituras.
 # Uso: scripts/staging-smoke.sh <projeto compose> [endereço público]
 # CA_FILE, opcional: a CA que assina o certificado desse endereço, quando ela não é pública.
+# PUBLIC_SERVICE, opcional: o único serviço que pode estar publicado, em qualquer endereço. Use gateway só depois da
+# publicação autorizada; sem ela, toda porta precisa estar no loopback.
 set -euo pipefail
 
 CURL_IMAGE="curlimages/curl:8.24.0"
@@ -59,7 +61,7 @@ reaches_database() {
 }
 
 check_isolation() {
-    local status service ports address containers
+    local status service ports address
     status="$(curl_from "$WEB" --output /dev/null --write-out '%{http_code}' \
         --header 'X-Forwarded-For: 127.0.0.1' http://server:8080/actuator/metrics)" || fail "o proxy não alcança o servidor."
     [[ "$status" == 401 ]] || fail "as métricas responderam $status à rede do proxy."
@@ -72,13 +74,31 @@ check_isolation() {
         ports="$(docker port "$service")"
         [[ -z "$ports" ]] || fail "o servidor ou o banco publica portas: $ports"
     done
-    containers="$(docker ps --quiet --filter "label=com.docker.compose.project=$PROJECT")"
-    ports="$(while read -r service; do docker port "$service"; done <<<"$containers")"
+    echo "ok  métricas e banco isolados do proxy"
+}
+
+# One line for each published port: <service> <port in the container> -> <address>
+published_ports() {
+    local service container port
+    while read -r service container; do
+        while read -r port; do
+            [[ -z "$port" ]] || echo "$service $port"
+        done <<<"$(docker port "$container")"
+    done <<<"$(docker ps --filter "label=com.docker.compose.project=$PROJECT" \
+        --format '{{.Label "com.docker.compose.service"}} {{.ID}}')"
+}
+
+check_published_ports() {
+    local ports
+    ports="$(published_ports)"
     [[ -n "$ports" ]] || fail "nenhum serviço está publicado."
-    if grep -qv -- '-> 127\.0\.0\.1:' <<<"$ports"; then
-        fail "há uma porta publicada fora do próprio host: $ports"
+    if [[ -n "${PUBLIC_SERVICE:-}" ]]; then
+        ! grep -v "^$PUBLIC_SERVICE " <<<"$ports" || fail "há outro serviço publicado além de $PUBLIC_SERVICE."
+        echo "ok  só $PUBLIC_SERVICE está publicado: ${ports//$'\n'/; }"
+    else
+        ! grep -v -- '-> 127\.0\.0\.1:' <<<"$ports" || fail "há uma porta publicada fora do loopback."
+        echo "ok  portas só no loopback: ${ports//$'\n'/; }"
     fi
-    echo "ok  métricas e banco isolados do proxy; portas só no próprio host: $(tr '\n' ' ' <<<"$ports")"
 }
 
 check_management() {
@@ -114,7 +134,7 @@ check_logs() {
 }
 
 (($# == 1 || $# == 2)) || {
-    sed -n '2,4s/^# //p' "${BASH_SOURCE[0]}" >&2
+    sed -n '2,6s/^# //p' "${BASH_SOURCE[0]}" >&2
     exit 2
 }
 PROJECT="$1"
@@ -126,6 +146,7 @@ BASE_URL="${2:-http://$(docker port "$WEB" 8080 | head -n 1)}"
 check_public_health
 check_public_actuator
 check_isolation
+check_published_ports
 check_management
 check_logs
 echo "Homologação conferida: $BASE_URL"

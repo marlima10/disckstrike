@@ -100,15 +100,10 @@ export class Browser {
     return this.#cookieHeader(GAME_URL);
   }
 
-  /** The form has no password: Keycloak asks for it after the e-mail is confirmed. */
-  async register({ username, email }) {
-    const page = await this.follow(await this.openLogin(), 'registration');
-    return this.submit(page, 'kc-register-form', {
-      username,
-      email,
-      firstName: 'Pessoa',
-      lastName: 'Sintética',
-    });
+  /** By the address of the page, without a link to it. */
+  openRegistration(loginPage) {
+    const [, link] = /href="([^"]*\/login-actions\/reset-credentials[^"]*)"/.exec(loginPage.html);
+    return this.open(new URL(unescapeHtml(link).replace('reset-credentials', 'registration'), PUBLIC_URL).href);
   }
 
   choosePassword(page, password) {

@@ -59,5 +59,20 @@
 O [PR #85](https://github.com/marlima10/ProjectLoopArena/pull/85), integrado no commit `2bb3b44`, adicionou a [homologação local persistente](../../../docs/DEVOPS.md#homologação-local-persistente). Backend CI, Frontend CI, Smoke test, Dependency check e CodeQL passaram no PR.
 
 - **6.3 — [#39](https://github.com/marlima10/ProjectLoopArena/issues/39).** Validados HTTPS no loopback, liveness, readiness, métricas restritas, logs e persistência após reinício. Os bancos do jogo e do Keycloak foram restaurados em volumes novos. As tabelas conferiram e o ambiente restaurado permitiu autenticar e consultar a mesma partida. A validação em host de staging externo e a definição de RPO/RTO seguem pendentes.
-- **6.6 — [#78](https://github.com/marlima10/ProjectLoopArena/issues/78).** Sete testes funcionais no staging local cobriram confirmação de e-mail, recuperação com mensagem uniforme, bloqueio temporário, sessão com cookie Secure, logout e eventos de partida por WSS. O envio usou SMTP local autenticado com TLS. A abertura pública depende da política de privacidade das contas, da regra de senha, dos limites do proxy e da validação com domínio HTTPS e SMTP externo. Consulte [SEGURANCA.md](../../../docs/SEGURANCA.md#homologação-local).
+- **6.6 — [#78](https://github.com/marlima10/ProjectLoopArena/issues/78).** Sete testes funcionais no staging local cobriram confirmação de e-mail, recuperação com mensagem uniforme, bloqueio temporário, sessão com cookie Secure, logout e eventos de partida por WSS. O envio usou SMTP local autenticado com TLS. A política de senha, os limites do proxy e a privacidade das contas foram tratados depois, na [proteção das contas](#evidências-da-proteção-das-contas-66). Consulte [SEGURANCA.md](../../../docs/SEGURANCA.md#homologação-local).
 - **6.5 — [#41](https://github.com/marlima10/ProjectLoopArena/issues/41).** As evidências locais e os resultados do PR integram o aceite. A conclusão da fase e o arquivamento aguardam a validação hospedada e as pendências de pré-publicação.
+
+### Evidências da proteção das contas (6.6)
+
+O responsável pelo projeto aprovou a beta por convite, registrada em [online-auth](specs/online-auth/spec.md). Os testes abaixo passaram em 2027-01-02, em ambientes locais descartáveis, com contas e e-mails sintéticos. O staging persistente não foi alterado e continua com as regras anteriores.
+
+- **Convite e senha** (`scripts/keycloak-prepublication-test.sh`): cadastro público fechado, convite de uso único que confirma o e-mail, política de senha no convite e na recuperação, e bloqueio temporário. Um realm com as regras antigas foi atualizado, e o restante da configuração do realm e do cliente, inclusive o SMTP, ficou igual.
+- **Contas no staging** (`scripts/staging-account-test.sh staging`): convite e reenvio entregues à caixa sintética, com a senha criada pelo link novo; recuperação, logout, partida por WSS e restauração dos bancos.
+- **Limites do gateway** (`scripts/staging-account-test.sh limits`): limites por endereço nos fluxos de conta e endereço do cliente aceito só do proxy confiável. A conferência de portas recusou uma porta fora do loopback e, no modo de depois da publicação, outro serviço além do gateway.
+- **Regressão:** `scripts/staging-rehearsal.sh` e `scripts/staging-db-test.sh` passaram.
+
+A 6.6 continua aberta. Faltam:
+
+- domínio público com certificado HTTPS válido e envio por SMTP externo;
+- o [roteiro da homologação hospedada](../../../docs/DEVOPS.md#homologação-hospedada), com a revisão das contas anteriores antes de disponibilizar a beta;
+- a avaliação, pelo responsável, dos limites de privacidade descritos em [SEGURANCA.md](../../../docs/SEGURANCA.md).

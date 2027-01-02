@@ -76,8 +76,26 @@ check_required_values() {
 }
 
 check_accounts() {
-    compose run --rm --quiet-pull account-check accounts.test.mjs lockout.test.mjs game-login.test.mjs \
+    compose run --rm --quiet-pull account-check accounts.test.mjs password-policy.test.mjs \
+        messages.test.mjs lockout.test.mjs game-login.test.mjs \
         || fail "as regras de conta não funcionaram."
+}
+
+# A realm imported before the policy existed has to end up like a new one.
+other_settings() {
+    compose run --rm --quiet-pull --entrypoint node account-check other-settings.mjs 2>/dev/null
+}
+
+check_existing_realm() {
+    local before after
+    compose run --rm --quiet-pull account-check realm-before-update.mjs || fail "o realm antigo não foi preparado."
+    before="$(other_settings)" || fail "a configuração do realm não pôde ser lida."
+    (cd "$ROOT" && scripts/keycloak-realm-update.sh "$PROJECT") || fail "o realm antigo não foi atualizado."
+    after="$(other_settings)" || fail "a configuração do realm não pôde ser lida."
+    [[ "$before" =~ ^[0-9a-f]{64}$ && "$after" == "$before" ]] || fail "a atualização mudou outras configurações."
+    echo "ok  a atualização preservou o restante do realm e do cliente, inclusive o SMTP"
+    compose run --rm --quiet-pull --env RUN=updated account-check password-policy.test.mjs messages.test.mjs \
+        || fail "o realm atualizado não segue a política."
 }
 
 # Separate run: it changes the mail server of the realm.
@@ -102,5 +120,6 @@ compose build --quiet server >/dev/null 2>&1 || fail "a imagem do servidor não 
 echo "Iniciando os serviços..."
 compose up --detach --no-build --wait --wait-timeout 300 >/dev/null 2>&1 || fail "algum serviço não iniciou."
 check_accounts
+check_existing_realm
 check_mail_transport
 echo "Teste de pré-publicação concluído com sucesso."

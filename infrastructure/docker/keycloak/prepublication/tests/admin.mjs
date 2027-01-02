@@ -30,16 +30,51 @@ async function request(method, path, body) {
 }
 
 /** The public pages never create an account with a password and an unconfirmed e-mail. */
-export async function createAccount({ username, email, password }, { emailVerified }) {
+export async function createAccount({ username, email, password }, { emailVerified, enabled = true }) {
   await request('POST', `${REALM}/users`, {
     username,
     email,
     emailVerified,
-    enabled: true,
+    enabled,
     firstName: 'Pessoa',
     lastName: 'Sintética',
     credentials: [{ type: 'password', value: password, temporary: false }],
   });
+}
+
+/** Does what scripts/keycloak-invite.sh does; the staging tests use the script. */
+export async function invite({ username, email }) {
+  const created = await request('POST', `${REALM}/users`, {
+    username,
+    email,
+    emailVerified: false,
+    enabled: true,
+    firstName: 'Pessoa',
+    lastName: 'Sintética',
+  });
+  const id = created.headers.get('location').split('/').at(-1);
+  await request('PUT', `${REALM}/users/${id}/execute-actions-email?client_id=discstrike-server`, [
+    'VERIFY_EMAIL',
+    'UPDATE_PASSWORD',
+  ]);
+}
+
+/** Takes the realm back to how it was imported before it had these rules. */
+export async function removeAccountRules() {
+  await request('PUT', REALM, { passwordPolicy: '', registrationAllowed: true });
+  await request('PUT', `${REALM}/clients/${(await gameClient()).id}`, { baseUrl: '' });
+}
+
+/** Everything in the realm and in the client of the game that the update must leave alone, SMTP included. */
+export async function otherSettings() {
+  const { passwordPolicy, registrationAllowed, ...realm } = await (await request('GET', REALM)).json();
+  const { baseUrl, ...client } = await gameClient();
+  return { realm, client };
+}
+
+async function gameClient() {
+  const [client] = await (await request('GET', `${REALM}/clients?clientId=discstrike-server`)).json();
+  return client;
 }
 
 /** Changes only the receiver, as the operator can; everything else stays as imported. */

@@ -1,0 +1,19 @@
+# Staging on a host with a public domain. Used after staging.compose.yml and staging-identity.compose.yml, with the values
+# of staging-hosted.env.example. Guide: docs/DEVOPS.md, "Homologação hospedada". Nothing here was deployed yet.
+name: discstrike-staging
+
+services:
+  gateway:
+    environment:
+      HTTPS_PORT: "443"
+      GAME_HOST: ${GAME_HOST:?defina GAME_HOST}
+      ACCOUNTS_HOST: ${ACCOUNTS_HOST:?defina ACCOUNTS_HOST}
+    ports:
+      # Explicit, so that nothing is opened to the internet by default.
+      - "${HTTPS_BIND_ADDRESS:?defina HTTPS_BIND_ADDRESS}:443:443"
+    volumes:
+      - ${TLS_CERTIFICATE_FILE:?defina TLS_CERTIFICATE_FILE}:/run/tls/gateway.crt:ro
+      - ${TLS_KEY_FILE:?defina TLS_KEY_FILE}:/run/tls/gateway.key:ro
+    networks:
+      backchannel:
+        aliases: ["${ACCOUNTS_HOST}"]

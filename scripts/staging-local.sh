@@ -4,9 +4,13 @@ set -euo pipefail
 umask 077
 
 DOMAIN=loop-arena.localhost
+PROJECT="${LOOP_ARENA_STAGING_PROJECT:-discstrike-staging-local}"
 # What the running services read. It is copied, so the environment survives the removal of this checkout.
-DEPLOY_FILES=(staging.compose.yml staging-local.compose.yml staging-local/nginx.conf staging-local/gateway.conf.template
-    keycloak/prepublication/compose.yml keycloak/prepublication/realm.json)
+COMPOSE_FILES=(staging.compose.yml staging-identity.compose.yml staging-local.compose.yml)
+DEPLOY_FILES=("${COMPOSE_FILES[@]}" staging-gateway/nginx.conf staging-gateway/gateway.conf.template
+    staging-gateway/mailbox.conf.template
+    keycloak/prepublication/compose.yml keycloak/prepublication/realm.json
+    keycloak/prepublication/password-blacklists/common-passwords.txt)
 # Git Bash would rewrite the paths meant for the containers and the certificate names.
 export MSYS_NO_PATHCONV=1
 
@@ -23,6 +27,7 @@ Uso: scripts/staging-local.sh <comando>
 
 Variáveis:
   LOOP_ARENA_STAGING_HOME   pasta do ambiente, fora do Git (padrão no Windows: %LOCALAPPDATA%\loop-arena-staging)
+  LOOP_ARENA_STAGING_PROJECT  projeto Compose e prefixo dos volumes (padrão: discstrike-staging-local)
   LOCAL_HTTPS_PORT          porta HTTPS, só no init (padrão: 8443)
 HELP
 }
@@ -116,12 +121,12 @@ write_settings() {
 LOCAL_HTTPS_PORT=$port
 LOCAL_TLS_DIR=$TLS_DIR
 APP_BASE_URL=https://play.$DOMAIN:$port
-POSTGRES_VOLUME=discstrike-staging-local-db
+POSTGRES_VOLUME=$PROJECT-db
 DB_PASSWORD=$(random_secret)
 OIDC_ISSUER_URI=https://accounts.$DOMAIN:$port/realms/discstrike
 OIDC_CLIENT_SECRET=$oidc_secret
 
-IDENTITY_VOLUME=discstrike-staging-local-identity
+IDENTITY_VOLUME=$PROJECT-identity
 PREPUB_KEYCLOAK_URL=https://accounts.$DOMAIN:$port
 PREPUB_APP_BASE_URL=https://play.$DOMAIN:$port
 PREPUB_KEYCLOAK_DB_PASSWORD=$(random_secret)
@@ -147,14 +152,14 @@ init() {
         fail "LOCAL_HTTPS_PORT precisa ser de 1024 a 65535."
     fi
     [[ ! -e "$ENV_FILE" ]] || fail "$ENV_FILE já existe. Os segredos em uso não são substituídos."
-    for volume in discstrike-staging-local-db discstrike-staging-local-identity; do
+    for volume in "$PROJECT-db" "$PROJECT-identity"; do
         ! docker volume inspect "$volume" >/dev/null 2>&1 || fail "o volume $volume já existe e usa outras senhas."
     done
     create_private_folder
     create_certificates
     mkdir -p "$HOME_DIR/backups"
     random_secret >"$HOME_DIR/backup.pass"
-    for volume in discstrike-staging-local-db discstrike-staging-local-identity; do
+    for volume in "$PROJECT-db" "$PROJECT-identity"; do
         docker volume create "$volume" >/dev/null
     done
     # Last, because its presence means that everything above is ready.
@@ -165,24 +170,27 @@ init() {
 compose() {
     [[ -f "$ENV_FILE" ]] || fail "execute primeiro: scripts/staging-local.sh init"
     [[ -f "$RELEASE_FILE" ]] || fail "execute primeiro: scripts/staging-local.sh up"
-    docker compose --env-file "$ENV_FILE" --env-file "$RELEASE_FILE" \
-        --file "$HOME_DIR/deploy/staging.compose.yml" --file "$HOME_DIR/deploy/staging-local.compose.yml" "$@"
+    local file files=()
+    for file in "${COMPOSE_FILES[@]}"; do files+=(--file "$HOME_DIR/deploy/$file"); done
+    docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" --env-file "$RELEASE_FILE" "${files[@]}" "$@"
 }
 
 deploy() {
     local file version revision
     version="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
     [[ -z "$(git -C "$ROOT" status --porcelain -- backend frontend)" ]] || version="$version-modificado"
-    docker build --quiet --tag "discstrike-server:staging-local-$version" "$ROOT/backend" >/dev/null \
+    # Each environment has its own images, so removing one never affects another.
+    version="${PROJECT#discstrike-}-$version"
+    docker build --quiet --tag "discstrike-server:$version" "$ROOT/backend" >/dev/null \
         || fail "a imagem do servidor não foi criada."
-    docker build --quiet --tag "discstrike-web:staging-local-$version" "$ROOT/frontend" >/dev/null \
+    docker build --quiet --tag "discstrike-web:$version" "$ROOT/frontend" >/dev/null \
         || fail "a imagem da interface não foi criada."
     for file in "${DEPLOY_FILES[@]}"; do
         mkdir -p "$HOME_DIR/deploy/$(dirname "$file")"
         cp "$ROOT/infrastructure/docker/$file" "$HOME_DIR/deploy/$file"
     done
-    revision="$(cat "$HOME_DIR"/deploy/staging-local/* "$TLS_DIR"/*.crt | sha256sum | cut -c1-16)"
-    printf 'SERVER_IMAGE=discstrike-server:staging-local-%s\nWEB_IMAGE=discstrike-web:staging-local-%s\nLOCAL_REVISION=%s\n' \
+    revision="$(cat "$HOME_DIR"/deploy/staging-gateway/* "$TLS_DIR"/*.crt | sha256sum | cut -c1-16)"
+    printf 'SERVER_IMAGE=discstrike-server:%s\nWEB_IMAGE=discstrike-web:%s\nLOCAL_REVISION=%s\n' \
         "$version" "$version" "$revision" >"$RELEASE_FILE"
 }
 

@@ -41,9 +41,15 @@ O `docker-compose.yml` sobe a interface, o servidor, PostgreSQL 18.7 e Keycloak 
 | `scripts/staging-smoke.sh` | Confere um ambiente em execução, só com leituras |
 | `scripts/staging-db.sh` | Backup, verificação e restauração |
 | `scripts/staging-rehearsal.sh` | Ensaio completo e descartável |
-| `infrastructure/docker/staging-local.compose.yml` e `staging-local/` | O que a homologação local acrescenta: gateway HTTPS, Keycloak e receptor de e-mail |
+| `infrastructure/docker/staging-identity.compose.yml` e `staging-gateway/` | Keycloak e gateway HTTPS com [limite de requisições](SEGURANCA.md#limite-de-requisições), comuns às homologações local e hospedada |
+| `infrastructure/docker/staging-local.compose.yml` | O que só a homologação local tem: CA própria, receptor de e-mail e porta no loopback |
+| `infrastructure/docker/staging-hosted.compose.yml` e `staging-hosted.env.example` | O que só a [hospedada](#homologação-hospedada) tem: domínio, certificado e provedor de e-mail |
 | `scripts/staging-local.sh` | Prepara, inicia e opera a homologação local |
 | `scripts/staging-local-check.sh` | Valida a homologação local em execução, inclusive backup e restauração |
+| `scripts/staging-account-test.sh` | Testa a homologação local e os limites de requisições em ambientes descartáveis |
+| `scripts/staging-gateway-check.sh` | Confere de fora certificado, rotas e cookie, só com leituras |
+| `scripts/keycloak-invite.sh` | [Convida um jogador](SEGURANCA.md#convidar-um-jogador) |
+| `scripts/keycloak-realm-update.sh` | Fecha o cadastro e leva a política de senha a um realm já importado |
 
 ### Ensaio local
 
@@ -146,7 +152,7 @@ Verificado: as 10 tabelas ficaram iguais à origem; a partida encerrada voltou c
 |---|---|
 | `https://play.loop-arena.localhost:8443` | Jogo |
 | `https://accounts.loop-arena.localhost:8443/realms/discstrike` | Identidade: só as rotas do login |
-| `https://mail.loop-arena.localhost:8443` | Caixa com os e-mails de cadastro e recuperação, com senha |
+| `https://mail.loop-arena.localhost:8443` | Caixa com os e-mails de convite e recuperação, com senha |
 
 Os navegadores levam os nomes `*.localhost` ao próprio computador, sem mudar o arquivo hosts. A porta 8443 só abre em `127.0.0.1`; nenhum outro serviço publica portas.
 
@@ -158,7 +164,7 @@ No Git Bash, a partir da raiz do repositório (no PowerShell, use `& "C:\Program
 scripts/staging-local.sh init      # uma única vez; LOCAL_HTTPS_PORT=9443 escolhe outra porta
 scripts/staging-local.sh up        # inicia, ou atualiza para o código deste checkout
 scripts/staging-local.sh status
-scripts/staging-local-check.sh     # validação completa, de 3 a 5 minutos
+scripts/staging-local-check.sh     # validação completa, cerca de 3 minutos
 scripts/staging-local.sh compose logs server
 scripts/staging-local.sh compose stop
 ```
@@ -175,6 +181,41 @@ Tudo fica em `%LOCALAPPDATA%\loop-arena-staging`, fora do Git e com acesso só d
 
 Os volumes `discstrike-staging-local-db` e `discstrike-staging-local-identity` são externos ao Compose, e `compose down --volumes` não os apaga. O `init` se recusa a substituir segredos ou volumes existentes. O realm só é importado na primeira execução. Para administrar o Keycloak, use `kcadm.sh` dentro do contêiner; o console não é publicado.
 
+#### Atualizar
+
+Para levar este checkout a uma homologação que já existe, sem perder dados:
+
+1. Faça o backup dos dois bancos, como em [Recuperação](#recuperação).
+2. Execute `scripts/staging-local.sh up`. Variáveis novas, como as dos limites, têm valor padrão; não é preciso mudar o `staging.env`.
+3. Execute `scripts/keycloak-realm-update.sh discstrike-staging-local`, porque o realm só é importado na primeira vez. Leia antes o [efeito sobre as contas existentes](SEGURANCA.md#realm-já-importado).
+4. [Revise as contas anteriores](#revisar-as-contas-anteriores) antes de informar o endereço a alguém.
+5. Execute `scripts/staging-local-check.sh`.
+
+#### Revisar as contas anteriores
+
+Fechar o cadastro não retira quem já entrou. **Antes de disponibilizar a beta a partir de um realm que já existia, o operador precisa revisar todas as contas e cadastros pendentes e deixar com acesso só os convidados autorizados.** Nenhum script faz isso sozinho. Em um servidor, mantenha `HTTPS_BIND_ADDRESS=127.0.0.1` até terminar.
+
+1. Entre no contêiner com `docker exec -it <contêiner do keycloak> bash` e faça login; a senha é pedida na tela:
+   ```bash
+   cd /opt/keycloak/bin
+   ./kcadm.sh config credentials --config /tmp/review --server http://localhost:8080 --realm master --user admin
+   ./kcadm.sh get users --config /tmp/review -r discstrike -q max=1000 --fields id,username,email,enabled,emailVerified
+   ```
+2. Compare cada conta com a lista de convidados autorizados pelo responsável. `emailVerified: false` indica um cadastro ou convite pendente, que ainda pode ser concluído pelo link ou pela recuperação.
+3. Para cada conta **não autorizada**, retire o acesso: `./kcadm.sh update users/<id> --config /tmp/review -r discstrike --no-merge -s enabled=false`. Um cadastro pendente que não deveria existir pode ser removido com `./kcadm.sh delete users/<id> --config /tmp/review -r discstrike`.
+4. Liste de novo, confira que só os autorizados estão com `enabled: true`, e apague o login com `rm /tmp/review`.
+5. Reinicie o servidor do jogo para encerrar sessões abertas antes da revisão. Isso desconecta todos.
+
+#### Testar sem tocar no ambiente persistente
+
+```bash
+scripts/staging-account-test.sh           # as duas partes ao mesmo tempo, cerca de 4 minutos
+scripts/staging-account-test.sh limits    # só os limites e a configuração hospedada
+scripts/staging-account-test.sh staging   # só a validação completa
+```
+
+Cada parte cria a própria pasta, porta, rede, imagens e volumes e remove tudo no final. O bloqueio por tentativas dura 10 segundos nesse ambiente, para não esperar o minuto real.
+
 #### Confiança no certificado
 
 A CA é criada pelo `init`, só pode assinar `loop-arena.localhost` e `mailpit`, e a chave dela é apagada logo depois. O servidor do jogo confia apenas nela; o Keycloak a soma às CAs públicas, para o envio de e-mail. Ela **não** é instalada no Windows. Os certificados valem 397 dias; para trocá-los, use `renew-certificates` e depois `up`.
@@ -183,7 +224,7 @@ Para abrir no navegador, importe `tls\ca.crt` só em um perfil de teste:
 
 1. Abra o Chrome com um perfil separado: `& "C:\Program Files\Google\Chrome\Application\chrome.exe" --user-data-dir="$env:LOCALAPPDATA\loop-arena-staging\chrome-profile"`.
 2. Nesse perfil, abra `chrome://certificate-manager/localcerts/usercerts` e, em **Certificados confiáveis**, importe `%LOCALAPPDATA%\loop-arena-staging\tls\ca.crt`.
-3. Abra o endereço do jogo. Para criar uma conta, use um endereço fictício, como `pessoa@players.example.test`: a mensagem chega à caixa local.
+3. Abra o endereço do jogo. O cadastro é por [convite](SEGURANCA.md#convidar-um-jogador): use o projeto `discstrike-staging-local` e um endereço fictício, como `pessoa@players.example.test`. A mensagem chega à caixa local.
 
 **Antivírus que inspeciona HTTPS:** nesta máquina, o Kaspersky Premium troca o certificado antes de o navegador recebê-lo e mostra uma página própria de bloqueio. Importar a CA no navegador não resolve sozinho. Quem administra o computador precisa decidir se exclui os três endereços acima da verificação de conexões encriptadas. Não use a opção de continuar mesmo assim nem desative a proteção inteira. O passo 2 e a abertura do jogo no Chrome ainda não foram confirmados por causa disso.
 
@@ -192,6 +233,7 @@ Com `curl`, passe a CA em cada chamada: `curl --cacert <ca.crt> --ssl-revoke-bes
 #### Rede
 
 - O gateway escreve os cabeçalhos `X-Forwarded-*` e apaga `X-Forwarded-Prefix`, `Forwarded`, `X-Real-IP` e `X-Original-*`. O Keycloak só aceita esses cabeçalhos do endereço fixo do gateway (`KC_PROXY_TRUSTED_ADDRESSES`), em uma rede interna própria.
+- As páginas da conta têm [limite de requisições](SEGURANCA.md#limite-de-requisições).
 - Do Keycloak passam `auth`, `token`, `certs`, `logout`, a descoberta OIDC, `login-actions` e `resources`. Administração, realm `master`, console da conta, métricas e saúde respondem 404.
 - O servidor do jogo chega ao Keycloak pelo endereço público, pelo gateway e com TLS verificado. Só a rede que publica a porta tem saída para a internet.
 - Os logs do gateway não gravam a query string, que leva códigos e links.
@@ -224,13 +266,51 @@ Windows 11, Docker Desktop 29.10.2, Keycloak 26.8.4 e PostgreSQL 18.7.
 
 Isto não comprova domínio e certificado públicos, entrega por um provedor de e-mail real, rede externa nem operação em um servidor hospedado. Cada validação deixa no banco do jogo os jogadores e a partida sintéticos; as contas do Keycloak são removidas.
 
+### Homologação hospedada
+
+**Nada disto foi executado em um servidor.** Os arquivos só foram conferidos pelo Compose, com valores sintéticos: só a porta 443 é publicada, não há receptor de e-mail local e nenhum valor obrigatório pode faltar. O gateway e o Keycloak são os mesmos da homologação local.
+
+Antes, o responsável precisa autorizar e informar: o servidor, os dois nomes públicos, o certificado e a conta SMTP de um provedor real. O endereço só deve ser informado a quem for [convidado](SEGURANCA.md#convidar-um-jogador).
+
+```bash
+umask 077
+cp infrastructure/docker/staging-hosted.env.example /etc/loop-arena/staging.env   # preencha
+docker volume create <POSTGRES_VOLUME>
+docker volume create <IDENTITY_VOLUME>
+staging() {
+  docker compose --env-file /etc/loop-arena/staging.env -f infrastructure/docker/staging.compose.yml \
+    -f infrastructure/docker/staging-identity.compose.yml -f infrastructure/docker/staging-hosted.compose.yml "$@"
+}
+staging up -d --wait
+```
+
+Comece com `HTTPS_BIND_ADDRESS=127.0.0.1` e só troque pelo endereço público, com autorização, depois do passo 3. Se outro programa do servidor renovar o certificado, recrie o gateway com `staging up -d --force-recreate gateway`. Não há redirecionamento da porta 80.
+
+Roteiro de verificação, com contas de teste criadas para isso e uma caixa de e-mail autorizada:
+
+1. **Configuração:** `staging config --quiet` sem erros, e nenhum arquivo de variáveis no Git.
+2. **No servidor, antes de publicar:** com os dois nomes apontados para `127.0.0.1` só no servidor, execute `scripts/staging-smoke.sh discstrike-staging https://<jogo>`. Sem `PUBLIC_SERVICE`, ele reprova qualquer porta fora do loopback, inclusive a do gateway.
+3. **Contas:** se o realm já existia, execute `scripts/keycloak-realm-update.sh discstrike-staging` e [revise as contas anteriores](#revisar-as-contas-anteriores). Não publique antes disso.
+4. **No servidor, depois da publicação autorizada:** troque `HTTPS_BIND_ADDRESS`, execute `staging up -d --wait` e `PUBLIC_SERVICE=gateway scripts/staging-smoke.sh discstrike-staging https://<jogo>`. Nesse modo, só o gateway pode estar publicado.
+5. **De outra máquina:** `scripts/staging-gateway-check.sh https://<jogo> https://<identidade>`, sem `CA_FILE`. Confirma certificado público, rotas fechadas e cookie. Confira também que só a porta 443 responde.
+6. **E-mail real:** conferir que o cadastro público está fechado, convidar uma conta de teste, aceitar o convite e entrar. Conferir remetente, pasta de spam e, com o provedor, SPF, DKIM e DMARC do domínio.
+7. **Recuperação de senha:** pedir a recuperação da conta de teste, abrir o link recebido e criar outra senha. A nova entra, a antiga não, e o mesmo link não funciona de novo. Pedir uma vez para um endereço de teste sem conta e conferir que a página mostra a mesma mensagem.
+8. **Senha:** uma senha curta é recusada no convite e na recuperação, com o motivo.
+9. **Bloqueio:** depois de 5 erros em uma conta de teste, a senha certa é recusada com a mensagem de senha errada. Passado 1 minuto, sem novos erros, a senha certa volta a entrar.
+10. **Limite de requisições:** com `GATEWAY_LOGIN_BURST=2` e `GATEWAY_LOGIN_RATE=1` por alguns minutos, poucos envios bastam para ver o 429 em um cliente; outro, em rede diferente, entra normalmente. Depois, restaure os valores. Se houver outro proxy na frente, este passo mostra se `GATEWAY_TRUSTED_PROXY` está certo.
+11. **Jogo:** login, partida entre duas contas em redes diferentes, com WebSocket, e logout.
+12. **Backup:** backup e restauração dos dois bancos em volumes novos.
+13. **Logs:** nenhuma senha, link ou código.
+
+Registre data, versão, resultado e quem executou cada passo, sem copiar credenciais, links ou e-mails.
+
 ### Antes do primeiro deploy
 
 Falta definir, com o responsável pelo projeto:
 
 - **Host e acesso:** máquina com Docker, quem opera e como se conecta; limites de CPU e memória por contêiner, depois da medição de carga (6.2).
-- **Endereço e HTTPS:** domínio, certificado e o proxy que encaminha para `WEB_PORT`, inclusive o upgrade do WebSocket.
-- **Identidade:** endereço do Keycloak com HTTPS, realm de homologação com a URL de retorno e o segredo do cliente, e o backup dele (6.6).
+- **Endereço e HTTPS:** domínio, certificado e como ele é renovado. O gateway da [homologação hospedada](#homologação-hospedada) já encaminha o WebSocket.
+- **Identidade:** endereço público do Keycloak, conta do provedor de e-mail, quem envia os convites e frequência do backup (6.6).
 - **Imagens:** registro e forma de publicação, com digest. Hoje elas só são criadas localmente.
 - **Segredos:** onde ficam o arquivo de variáveis e a senha dos backups. No Compose, quem acessa o Docker consegue ler as variáveis dos contêineres.
 - **Backups:** RPO, RTO, frequência, agendamento, retenção, descarte e cópia fora do host.

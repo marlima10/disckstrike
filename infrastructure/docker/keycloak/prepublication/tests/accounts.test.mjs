@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict';
-import { createAccount } from './admin.mjs';
+import { createAccount, invite } from './admin.mjs';
 import { Browser, assertSamePage, formAction, pageId } from './browser.mjs';
 import { check } from './check.mjs';
-import { RECOVERY, confirmEmail, linkSentTo, messagesTo } from './mailbox.mjs';
+import { INVITATION, RECOVERY, confirmEmail, linkSentTo, messagesTo, openInvitation } from './mailbox.mjs';
 import { RECOVERED, UNCONFIRMED, UNKNOWN, UNVERIFIED } from './players.mjs';
 
 const VERIFY_EMAIL_PAGE = 'login-login-verify-email';
 
-check('uma conta nova só cria a senha e entra depois de confirmar o e-mail', async () => {
-  const registered = await new Browser().register(RECOVERED);
-  assert.ok(!registered.code, 'o cadastro entrou sem confirmar o e-mail');
-  assert.ok(pageId(registered) === VERIFY_EMAIL_PAGE, 'o cadastro não pediu a confirmação do e-mail');
+check('o convite confirma o e-mail e cria a senha, uma única vez', async () => {
+  await invite(RECOVERED);
+  const early = await new Browser().signIn(RECOVERED.username, RECOVERED.password);
+  assert.ok(!early.code, 'a conta entrou antes de aceitar o convite');
 
   const owner = new Browser();
-  await owner.choosePassword(await confirmEmail(owner, RECOVERED), RECOVERED.password);
+  const accepted = await owner.choosePassword(await openInvitation(owner, RECOVERED), RECOVERED.password);
+  assert.ok(accepted.html.includes(process.env.APP_BASE_URL), 'a página final não leva ao jogo');
+  const reused = await new Browser().open(await linkSentTo(RECOVERED.email, INVITATION));
+  assert.ok(!formAction(reused, 'kc-passwd-update-form'), 'o convite funcionou duas vezes');
 
   const browser = new Browser();
   const { code } = await browser.signIn(RECOVERED.username, RECOVERED.password);
@@ -35,7 +38,7 @@ check('a senha certa não basta se o e-mail não foi confirmado', async () => {
 });
 
 check('a recuperação responde igual para qualquer conta, existente ou não', async () => {
-  await new Browser().register(UNCONFIRMED);
+  await invite(UNCONFIRMED);
   const unknown = await new Browser().requestRecovery(UNKNOWN.email);
   assert.ok(unknown.statuses.at(-1) === 200, 'a página de recuperação não respondeu');
 
@@ -44,7 +47,7 @@ check('a recuperação responde igual para qualquer conta, existente ou não', a
     'e-mail cadastrado': RECOVERED.email,
     'pedido repetido': RECOVERED.email,
     'usuário cadastrado': UNVERIFIED.username,
-    'cadastro não confirmado': UNCONFIRMED.username,
+    'convite ainda não aceito': UNCONFIRMED.username,
   };
   for (const [situation, typed] of Object.entries(requests)) {
     const page = await new Browser().requestRecovery(typed);

@@ -1,4 +1,4 @@
-# HTTPS for the game, the identity provider and the test mailbox of the local staging.
+# HTTPS for the game and the identity provider of a staging.
 map $http_upgrade $connection_upgrade {
     default upgrade;
     '' '';
@@ -25,6 +25,28 @@ proxy_buffers 8 16k;
 proxy_set_header Host $http_host;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection $connection_upgrade;
+# The client is whoever opened the connection. Only a declared proxy can name another address, always the last one of the
+# header, which is the one that proxy wrote.
+set_real_ip_from ${TRUSTED_PROXY};
+real_ip_header X-Forwarded-For;
+
+# Limits of the account pages for each client address. An empty key is not counted. What sends messages has the lowest
+# one; the third covers every step, including opening links and asking for the confirmation message again.
+map "$request_method $uri" $login_client {
+    default "";
+    "~^POST /realms/discstrike/login-actions/authenticate" $binary_remote_addr;
+}
+
+map "$request_method $uri" $email_client {
+    default "";
+    "~^POST /realms/discstrike/login-actions/(?:registration|reset-credentials)" $binary_remote_addr;
+}
+
+limit_req_zone $login_client zone=login:1m rate=${LIMIT_LOGIN_RATE}r/m;
+limit_req_zone $email_client zone=email:1m rate=${LIMIT_EMAIL_RATE}r/m;
+limit_req_zone $binary_remote_addr zone=actions:1m rate=${LIMIT_ACTIONS_RATE}r/m;
+limit_req_status 429;
+
 # This is the first trusted proxy: it writes the headers below over what the browser sent, and an empty value removes
 # the header. Everything is served at the root, so no prefix is ever true.
 proxy_set_header X-Forwarded-For $remote_addr;
@@ -47,7 +69,7 @@ server {
 
 server {
     listen ${HTTPS_PORT} ssl;
-    server_name play.loop-arena.localhost;
+    server_name ${GAME_HOST};
     set $game http://web:8080;
 
     location / {
@@ -58,7 +80,7 @@ server {
 # Only what the login needs. The administration, the master realm, the account console, metrics and health stay inside.
 server {
     listen ${HTTPS_PORT} ssl;
-    server_name accounts.loop-arena.localhost;
+    server_name ${ACCOUNTS_HOST};
     set $identity http://identity-provider:8080;
 
     # The path goes on as it was received, so nothing that another parser could read differently is accepted.
@@ -71,7 +93,20 @@ server {
     }
 
     location ^~ /realms/discstrike/login-actions/ {
+        limit_req zone=login burst=${LIMIT_LOGIN_BURST} nodelay;
+        limit_req zone=email burst=${LIMIT_EMAIL_BURST} nodelay;
+        limit_req zone=actions burst=${LIMIT_ACTIONS_BURST} nodelay;
+        error_page 429 @too_many_requests;
         proxy_pass $identity;
+    }
+
+    # It is decided before Keycloak sees the request, so it says nothing about any account.
+    location @too_many_requests {
+        default_type "text/html; charset=utf-8";
+        add_header Retry-After 60 always;
+        add_header Cache-Control no-store always;
+        add_header Content-Security-Policy "default-src 'none'" always;
+        return 429 '<!doctype html><html lang="pt-BR"><title>Loop Arena</title><h1>Muitas tentativas</h1><p>Espere um minuto e tente de novo.</p></html>';
     }
 
     location ^~ /resources/ {
@@ -80,17 +115,6 @@ server {
 
     location / {
         return 404;
-    }
-}
-
-# Mailpit asks for the password.
-server {
-    listen ${HTTPS_PORT} ssl;
-    server_name mail.loop-arena.localhost;
-    set $mailbox http://mailpit:8025;
-
-    location / {
-        proxy_pass $mailbox;
     }
 }
 

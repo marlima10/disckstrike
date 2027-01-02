@@ -1,0 +1,115 @@
+# Identity provider and HTTPS gateway of a staging. Used after staging.compose.yml and before the file that says where it
+# runs: staging-local.compose.yml or staging-hosted.compose.yml. Guide: docs/DEVOPS.md, "Homologação".
+x-hardening: &hardening
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: ${LOG_MAX_SIZE:-20m}
+      max-file: ${LOG_MAX_FILES:-10}
+
+services:
+  # The only service with a published port. Its port is the same inside and outside, so the server reaches the identity
+  # provider by the public address, with the same certificate.
+  gateway:
+    <<: *hardening
+    image: nginx:1.30.9-alpine-slim
+    user: nginx
+    environment:
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+      NGINX_ENVSUBST_FILTER: "^(HTTPS_PORT|GAME_HOST|ACCOUNTS_HOST|TRUSTED_PROXY|LIMIT_[A-Z_]+|NGINX_LOCAL_RESOLVERS)$$"
+      # Address or network of a proxy in front of this one. By default there is none, and X-Forwarded-For is ignored.
+      TRUSTED_PROXY: ${GATEWAY_TRUSTED_PROXY:-127.0.0.1/32}
+      # Requests of one client address per minute, and how many may come at once. Reasons: docs/SEGURANCA.md.
+      LIMIT_LOGIN_RATE: ${GATEWAY_LOGIN_RATE:-30}
+      LIMIT_LOGIN_BURST: ${GATEWAY_LOGIN_BURST:-20}
+      LIMIT_EMAIL_RATE: ${GATEWAY_EMAIL_RATE:-6}
+      LIMIT_EMAIL_BURST: ${GATEWAY_EMAIL_BURST:-10}
+      LIMIT_ACTIONS_RATE: ${GATEWAY_ACTIONS_RATE:-120}
+      LIMIT_ACTIONS_BURST: ${GATEWAY_ACTIONS_BURST:-60}
+    volumes:
+      - ./staging-gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./staging-gateway/gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+    networks:
+      front:
+      backchannel:
+      app:
+      identity:
+        ipv4_address: ${IDENTITY_NETWORK:-10.213.87}.2
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  web:
+    ports: !reset []
+
+  server:
+    networks: [backchannel]
+    # The same limits of docs/DESEMPENHO.md.
+    cpus: 2
+    mem_limit: 2g
+
+  keycloak:
+    <<: *hardening
+    extends:
+      file: keycloak/prepublication/compose.yml
+      service: keycloak
+    environment:
+      KC_DB_URL: jdbc:postgresql://identity-postgres:5432/keycloak
+      # Forwarded headers count only when they come from the gateway.
+      KC_PROXY_TRUSTED_ADDRESSES: ${IDENTITY_NETWORK:-10.213.87}.2
+    ports: !reset []
+    networks:
+      identity:
+        # Only this network has the name used by the gateway, so its address is always the trusted one.
+        aliases: [identity-provider]
+      identity-data:
+      mail:
+    depends_on: !override
+      identity-postgres:
+        condition: service_healthy
+    cpus: 2
+    mem_limit: 1536m
+
+  identity-postgres:
+    extends:
+      file: keycloak/prepublication/compose.yml
+      service: postgres
+    command: ["postgres", "-c", "log_timezone=UTC", "-c", "timezone=UTC", "-c", "log_error_verbosity=terse"]
+    networks: [identity-data]
+    stop_grace_period: 60s
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+
+networks:
+  # Publishes the port.
+  front:
+  app:
+    internal: true
+  backchannel:
+    internal: true
+  identity:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${IDENTITY_NETWORK:-10.213.87}.0/29
+          # Docker would otherwise take the address of the gateway service.
+          ip_range: ${IDENTITY_NETWORK:-10.213.87}.4/30
+  identity-data:
+    internal: true
+  # Keycloak sends the messages through it.
+  mail:
+
+volumes:
+  keycloak-db:
+    external: true
+    name: ${IDENTITY_VOLUME:?defina IDENTITY_VOLUME}

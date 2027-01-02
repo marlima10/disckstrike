@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { invite } from './admin.mjs';
 import { Browser, assertSamePage } from './browser.mjs';
 import { check } from './check.mjs';
-import { confirmEmail } from './mailbox.mjs';
+import { openInvitation } from './mailbox.mjs';
 import { LOCKED, UNKNOWN, WRONG_PASSWORD } from './players.mjs';
 
 const FAILURE_LIMIT = Number(process.env.LOGIN_FAILURE_LIMIT);
@@ -10,10 +11,10 @@ const LOCKOUT_SECONDS = Number(process.env.LOGIN_LOCKOUT_SECONDS);
 // Failures less than one second apart trigger another Keycloak rule, which would hide the configured limit.
 const BETWEEN_FAILURES_MS = 1_300;
 
-async function registerVerified(player) {
+async function acceptInvitation(player) {
+  await invite(player);
   const browser = new Browser();
-  await browser.register(player);
-  await browser.choosePassword(await confirmEmail(browser, player), player.password);
+  await browser.choosePassword(await openInvitation(browser, player), player.password);
 }
 
 async function failLogins(player, times) {
@@ -27,7 +28,7 @@ async function failLogins(player, times) {
 }
 
 check('o bloqueio começa no limite configurado, é temporário e não se revela', async () => {
-  await registerVerified(LOCKED);
+  await acceptInvitation(LOCKED);
 
   await failLogins(LOCKED, FAILURE_LIMIT - 1);
   const beforeLimit = await new Browser().signIn(LOCKED.username, LOCKED.password);

@@ -28,6 +28,30 @@ Antes da abertura ao público, o provedor de identidade SHALL exigir e-mail veri
 - **WHEN** alguém solicita recuperação de senha para qualquer endereço
 - **THEN** a resposta SHALL NOT revelar se o endereço está cadastrado
 
+### Requirement: Beta por convite
+
+Durante a beta, o provedor de identidade SHALL manter o cadastro público fechado. A conta SHALL ser criada pelo administrador, sem senha, e o jogador SHALL confirmar o e-mail e criar a própria senha por um link enviado pelo provedor. Reabrir o cadastro público SHALL exigir nova decisão do responsável pelo projeto.
+
+#### Scenario: Cadastro público
+
+- **WHEN** um visitante tenta abrir o cadastro, inclusive pelo endereço direto
+- **THEN** o provedor SHALL recusar sem receber dados de conta
+
+#### Scenario: Convite aceito
+
+- **WHEN** o convidado abre o link recebido e cria uma senha que segue a política
+- **THEN** o e-mail SHALL ficar confirmado, a conta SHALL poder entrar e o link SHALL NOT funcionar de novo
+
+#### Scenario: Convite não aceito
+
+- **WHEN** alguém tenta entrar com uma conta convidada antes de o convite ser aceito
+- **THEN** o acesso SHALL ser negado
+
+#### Scenario: Realm com contas anteriores
+
+- **WHEN** a beta é disponibilizada a partir de um realm que já tinha contas ou cadastros pendentes
+- **THEN** o operador SHALL revisá-los antes e manter acesso somente para os convidados autorizados
+
 ### Requirement: Autorização por recurso e CSRF
 
 A aplicação SHALL verificar membership/papel em API REST e inscrição WS, validar CSRF para mutações e CONNECT e negar publicação direta ao broker.

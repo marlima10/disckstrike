@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Browser, assertSamePage, formAction, pageId } from './browser.mjs';
 import { check } from './check.mjs';
 import { Player, launch, officialRecord, startMatch } from './game.mjs';
-import { RECOVERY, confirmEmail, linkSentTo } from './mailbox.mjs';
+import { INVITATION, RECOVERY, acceptLink, linkSentTo, linksSentTo, openInvitation } from './mailbox.mjs';
 import { STAGING_PLAYERS, WRONG_PASSWORD } from './players.mjs';
 
 const { KEYCLOAK_URL, APP_BASE_URL, RECORD_FILE } = process.env;
@@ -13,15 +13,13 @@ const FAILURE_LIMIT = Number(process.env.LOGIN_FAILURE_LIMIT);
 const LOCKOUT_SECONDS = Number(process.env.LOGIN_LOCKOUT_SECONDS);
 // Failures less than one second apart trigger another Keycloak rule, which would hide the configured limit.
 const BETWEEN_FAILURES_MS = 1_300;
-const { owner, guest, locked, unregistered } = STAGING_PLAYERS;
+const { owner, guest, locked, invitedTwice, unregistered } = STAGING_PLAYERS;
 const ME = '/api/v1/auth/me';
 
-async function signUp(player) {
-  const browser = new Browser();
-  const page = await browser.register(player);
-  assert.ok(pageId(page) === 'login-login-verify-email', 'o cadastro não pediu a confirmação do e-mail');
+// The script already sent the invitations.
+async function acceptInvitation(player) {
   const reader = new Browser();
-  await reader.choosePassword(await confirmEmail(reader, player), player.password);
+  await reader.choosePassword(await openInvitation(reader, player), player.password);
 }
 
 check('o gateway ignora os cabeçalhos de proxy enviados pelo cliente', async () => {
@@ -56,22 +54,22 @@ check('o cookie de sessão é Secure, HttpOnly e SameSite=Lax', async () => {
   }
 });
 
-check('uma conta nova só entra no jogo depois de confirmar o e-mail', async () => {
-  const unconfirmed = new Browser();
-  const page = await unconfirmed.follow(await unconfirmed.openGameLogin(), 'registration');
-  const registered = await unconfirmed.submit(page, 'kc-register-form', {
-    username: owner.username,
-    email: owner.email,
-    firstName: 'Pessoa',
-    lastName: 'Sintética',
-  });
-  assert.ok(pageId(registered) === 'login-login-verify-email', 'o cadastro não pediu a confirmação do e-mail');
-  assert.ok((await unconfirmed.callGame(ME)).status === 401, 'o jogo abriu a sessão sem a confirmação');
+check('quem foi convidado só entra no jogo depois de aceitar o convite e criar a senha', async () => {
+  const early = new Browser();
+  await early.signInToGame(owner.username, owner.password);
+  assert.ok((await early.callGame(ME)).status === 401, 'o jogo abriu a sessão antes do convite aceito');
 
-  const reader = new Browser();
-  await reader.choosePassword(await confirmEmail(reader, owner), owner.password);
+  await acceptInvitation(owner);
   const player = await new Player().signIn(owner);
   assert.ok((await player.read('/auth/me')).displayName === owner.username, 'o jogo abriu a sessão de outro jogador');
+});
+
+check('o convite reenviado chega à caixa e o link novo cria a senha', async () => {
+  const links = await linksSentTo(invitedTwice.email, INVITATION);
+  assert.ok(links.length === 2 && links[0] !== links[1], `chegaram ${links.length} convites`);
+  const browser = new Browser();
+  await browser.choosePassword(await acceptLink(browser, links[0]), invitedTwice.password);
+  await new Player().signIn(invitedTwice);
 });
 
 check('sair do jogo encerra também a sessão do provedor de identidade', async () => {
@@ -102,7 +100,7 @@ check('a recuperação troca a senha uma única vez, com a mesma mensagem para u
 });
 
 check('o bloqueio por tentativas é temporário e mostra a mensagem de senha errada', async () => {
-  await signUp(locked);
+  await acceptInvitation(locked);
   let wrongPassword;
   for (let attempt = 0; attempt < FAILURE_LIMIT; attempt++) {
     wrongPassword = await new Browser().signInToGame(locked.username, WRONG_PASSWORD);
@@ -119,7 +117,7 @@ check('o bloqueio por tentativas é temporário e mostra a mensagem de senha err
 });
 
 check('duas contas jogam uma partida e recebem os eventos por WebSocket seguro', async () => {
-  await signUp(guest);
+  await acceptInvitation(guest);
   const first = await new Player().signIn({ ...owner, password: owner.recoveredPassword });
   const second = await new Player().signIn(guest);
   const matchId = await startMatch(first, second);
