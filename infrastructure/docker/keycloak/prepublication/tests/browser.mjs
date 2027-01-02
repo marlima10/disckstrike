@@ -4,6 +4,8 @@ import { CheckError } from './check.mjs';
 
 const PUBLIC_URL = process.env.KEYCLOAK_URL;
 const GAME_URL = process.env.APP_BASE_URL;
+// In an environment with a real HTTPS proxy, the public addresses are used as they are.
+const HAS_PROXY = process.env.PUBLIC_HTTPS === 'true';
 const INTERNAL_URLS = { [PUBLIC_URL]: 'http://keycloak:8080', [GAME_URL]: 'http://server:8080' };
 const REALM_URL = `${PUBLIC_URL}/realms/discstrike`;
 const CALLBACK = `${GAME_URL}/login/oauth2/code/keycloak`;
@@ -12,15 +14,15 @@ const MAX_REDIRECTS = 10;
 
 const unescapeHtml = (text) => text.replaceAll('&amp;', '&');
 
-/** Reaches the services as the HTTPS proxy would. */
+/** Reaches the services through the HTTPS proxy, or as it would when there is none. */
 function throughProxy(url, options = {}) {
   const { origin } = new URL(url);
   const internal = INTERNAL_URLS[origin];
   if (!internal) throw new CheckError('O teste foi levado a um endereço desconhecido.');
-  return fetch(url.replace(origin, internal), {
+  return fetch(HAS_PROXY ? url : url.replace(origin, internal), {
     ...options,
     redirect: 'manual',
-    headers: { ...options.headers, 'X-Forwarded-Proto': 'https' },
+    headers: HAS_PROXY ? options.headers : { ...options.headers, 'X-Forwarded-Proto': 'https' },
     signal: AbortSignal.timeout(20_000),
   });
 }
@@ -93,6 +95,11 @@ export class Browser {
     return this.#request(`${GAME_URL}${path}`, options);
   }
 
+  /** What the WebSocket handshake sends. */
+  gameCookies() {
+    return this.#cookieHeader(GAME_URL);
+  }
+
   /** The form has no password: Keycloak asks for it after the e-mail is confirmed. */
   async register({ username, email }) {
     const page = await this.follow(await this.openLogin(), 'registration');
@@ -133,10 +140,14 @@ export class Browser {
 
   async #request(url, options = {}) {
     const cookies = this.#cookies[new URL(url).origin];
-    const Cookie = [...(cookies ?? [])].map(([name, value]) => `${name}=${value}`).join('; ');
+    const Cookie = this.#cookieHeader(new URL(url).origin);
     const response = await throughProxy(url, { ...options, headers: { ...options.headers, Cookie } });
     this.#keepCookies(cookies, response);
     return response;
+  }
+
+  #cookieHeader(origin) {
+    return [...(this.#cookies[origin] ?? [])].map(([name, value]) => `${name}=${value}`).join('; ');
   }
 
   #keepCookies(cookies, response) {

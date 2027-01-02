@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Confere a saúde, as métricas, os logs e o isolamento de uma homologação em execução. Só faz leituras.
 # Uso: scripts/staging-smoke.sh <projeto compose> [endereço público]
+# CA_FILE, opcional: a CA que assina o certificado desse endereço, quando ela não é pública.
 set -euo pipefail
 
 CURL_IMAGE="curlimages/curl:8.24.0"
@@ -17,10 +18,14 @@ container_of() {
         --filter "label=com.docker.compose.service=$1" | grep . || fail "o serviço $1 não está em execução."
 }
 
+# Best effort only skips the revocation lists, which a private CA does not publish; the chain and the name are verified.
+TLS_OPTIONS=()
+[[ -z "${CA_FILE:-}" ]] || TLS_OPTIONS=(--cacert "$CA_FILE" --ssl-revoke-best-effort)
+
 # The curl of Windows needs the converted /dev/null.
 public_status() {
     env -u MSYS_NO_PATHCONV curl --silent --max-time 15 --path-as-is --output /dev/null --write-out '%{http_code}' \
-        --header 'X-Forwarded-For: 127.0.0.1' "$BASE_URL$1"
+        --header 'X-Forwarded-For: 127.0.0.1' "${TLS_OPTIONS[@]}" "$BASE_URL$1"
 }
 
 # curl_from <container> <arguments>: runs inside the network of that container.
@@ -30,7 +35,7 @@ curl_from() {
 
 check_public_health() {
     local health
-    health="$(curl --silent --fail --max-time 15 "$BASE_URL/actuator/health")" || fail "a saúde não respondeu pelo proxy."
+    health="$(curl --silent --fail --max-time 15 "${TLS_OPTIONS[@]}" "$BASE_URL/actuator/health")" || fail "a saúde não respondeu pelo proxy."
     [[ "$health" == *'"status":"UP"'* ]] || fail "o servidor não está saudável: $health"
     [[ "$health" != *components* && "$health" != *details* ]] || fail "a saúde pública mostra detalhes."
     echo "ok  saúde pública, sem detalhes"
@@ -54,7 +59,7 @@ reaches_database() {
 }
 
 check_isolation() {
-    local status service ports address
+    local status service ports address containers
     status="$(curl_from "$WEB" --output /dev/null --write-out '%{http_code}' \
         --header 'X-Forwarded-For: 127.0.0.1' http://server:8080/actuator/metrics)" || fail "o proxy não alcança o servidor."
     [[ "$status" == 401 ]] || fail "as métricas responderam $status à rede do proxy."
@@ -67,8 +72,13 @@ check_isolation() {
         ports="$(docker port "$service")"
         [[ -z "$ports" ]] || fail "o servidor ou o banco publica portas: $ports"
     done
-    [[ "$(docker port "$WEB" 8080)" == 127.0.0.1:* ]] || fail "a interface está publicada fora do próprio host."
-    echo "ok  métricas e banco isolados do proxy; só a interface abre porta, no próprio host"
+    containers="$(docker ps --quiet --filter "label=com.docker.compose.project=$PROJECT")"
+    ports="$(while read -r service; do docker port "$service"; done <<<"$containers")"
+    [[ -n "$ports" ]] || fail "nenhum serviço está publicado."
+    if grep -qv -- '-> 127\.0\.0\.1:' <<<"$ports"; then
+        fail "há uma porta publicada fora do próprio host: $ports"
+    fi
+    echo "ok  métricas e banco isolados do proxy; portas só no próprio host: $(tr '\n' ' ' <<<"$ports")"
 }
 
 check_management() {
@@ -104,7 +114,7 @@ check_logs() {
 }
 
 (($# == 1 || $# == 2)) || {
-    sed -n '2,3s/^# //p' "${BASH_SOURCE[0]}" >&2
+    sed -n '2,4s/^# //p' "${BASH_SOURCE[0]}" >&2
     exit 2
 }
 PROJECT="$1"

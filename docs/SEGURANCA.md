@@ -45,8 +45,8 @@ Para usar:
 
 1. Copie `.env.example` para **fora do repositório** e preencha. Sem um valor obrigatório, o Compose não inicia. São necessários: os endereços HTTPS do Keycloak e do jogo, três senhas novas e a conta SMTP (servidor, porta, remetente, usuário e senha).
 2. Execute `docker compose --env-file <arquivo> -f infrastructure/docker/keycloak/prepublication/compose.yml up -d --wait`.
-3. Coloque um proxy HTTPS na frente da porta local 8082. Ele deve substituir os cabeçalhos `X-Forwarded-*` recebidos e não publicar `/admin` nem `/realms/master`.
-4. No servidor do jogo, `OIDC_ISSUER_URI` é o endereço do Keycloak seguido de `/realms/discstrike`, `OIDC_CLIENT_SECRET` é o mesmo segredo e `APP_BASE_URL` é o mesmo endereço do jogo. Não defina `OIDC_BACKCHANNEL_URI` com HTTP: este realm só aceita chamadas que chegam por HTTPS.
+3. Coloque um proxy HTTPS na frente da porta local 8082. Ele deve substituir os cabeçalhos `X-Forwarded-*` recebidos, apagar `X-Forwarded-Prefix` e não publicar `/admin` nem `/realms/master`. Informe o endereço do proxy em `KC_PROXY_TRUSTED_ADDRESSES`: por padrão, o Keycloak aceita esses cabeçalhos de qualquer origem. O gateway da [homologação local](DEVOPS.md#homologação-local-persistente) é um exemplo.
+4. No servidor do jogo, `OIDC_ISSUER_URI` é o endereço do Keycloak seguido de `/realms/discstrike`, `OIDC_CLIENT_SECRET` é o mesmo segredo e `APP_BASE_URL` é o mesmo endereço do jogo. Não defina `OIDC_BACKCHANNEL_URI` com HTTP: o segredo do cliente e os tokens passariam sem criptografia. Não conte com o Keycloak para recusar isso: com `KC_HOSTNAME` em HTTPS, ele respondeu a chamadas HTTP vindas da rede interna. Por isso, a porta 8080 dele nunca deve ser publicada fora do próprio computador.
 
 O envio de e-mail sempre usa TLS com certificado válido: STARTTLS por padrão, ou TLS direto com `PREPUB_SMTP_IMPLICIT_TLS=true`. Nenhum valor desliga a criptografia; se o servidor de e-mail não a oferecer, nada é enviado. O realm só é importado na primeira vez: depois disso, troque SMTP, limites ou segredo no console do Keycloak. Eles ficam gravados no banco do Keycloak, que precisa da mesma proteção.
 
@@ -57,6 +57,25 @@ Para testar, com o Docker aberto e `openssl` instalado (já vem no Git para Wind
 ```
 
 Leva cerca de 1 minuto e meio. Usa o Keycloak e o servidor do jogo reais, contas e senhas geradas na hora e receptores de e-mail locais, em uma rede sem internet e sem portas publicadas, e remove tudo no final. Os serviços do teste não guardam logs, e uma falha mostra só a verificação que não passou, sem páginas, links, códigos ou credenciais.
+
+#### Homologação local
+
+A [homologação local persistente](DEVOPS.md#homologação-local-persistente) usa este realm sem mudanças, com HTTPS no navegador e entre o servidor do jogo e o Keycloak. Em 02/01/2027, contas sintéticas confirmaram o e-mail, recuperaram a senha e foram bloqueadas temporariamente. A recuperação mostrou a mesma mensagem para uma conta e para um endereço sem conta, e o bloqueio mostrou a de senha errada.
+
+Os limites desse resultado:
+
+- As mensagens iguais são só a parte visível. O teste não mede outras diferenças, e o formulário de cadastro do Keycloak recusa um e-mail já usado. Portanto, **não há garantia de que a existência de uma conta fique oculta**.
+- O receptor local aceita toda mensagem com TLS e senha. Isso prova o envio, não a entrega por um provedor real.
+- O cadastro continua aberto, como no realm original, mas só no próprio computador.
+
+Medidas disponíveis, **nenhuma aplicada**, porque dependem de uma decisão do responsável:
+
+| Medida | Efeito | O que decidir |
+|---|---|---|
+| Limite de requisições no gateway (`limit_req`) para login, cadastro e recuperação | Dificulta tentativas em massa e envio abusivo de e-mail. Não esconde a conta | Valores por endereço IP, considerando redes compartilhadas |
+| Política de senha do realm: tamanho mínimo, diferente do usuário e lista de senhas comuns | Reduz senhas fracas | Regra e mensagem ao usuário |
+| Cadastro por convite, ou fechado na beta | Retira do público o formulário que recusa e-mails já usados | Quem pode se cadastrar |
+| CAPTCHA no cadastro e na recuperação | Dificulta automação | Serviço externo, privacidade e acessibilidade |
 
 **A abertura pública continua bloqueada** até que estes pontos sejam resolvidos:
 

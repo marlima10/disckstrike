@@ -1,6 +1,6 @@
 # Infraestrutura, DevOps e operação
 
-**Plano proposto.** Já existem os workflows do backend, do frontend e do teste de fumaça (`.github/workflows`), as imagens do servidor e do frontend, o Compose de desenvolvimento e a [configuração de homologação](#homologação), ensaiada só localmente. Não há ambiente publicado; o restante ainda não foi criado. Ambiente previsto para rodar no Windows/Ubuntu com Docker e localmente no repositório GitHub. Inicialmente um único nó, sem Kubernetes.
+**Plano proposto.** Já existem os workflows do backend, do frontend e do teste de fumaça (`.github/workflows`), as imagens do servidor e do frontend, o Compose de desenvolvimento e a [configuração de homologação](#homologação), ensaiada só localmente, e uma [homologação local persistente](#homologação-local-persistente), acessível apenas no próprio computador. Não há ambiente publicado; o restante ainda não foi criado. Ambiente previsto para rodar no Windows/Ubuntu com Docker e localmente no repositório GitHub. Inicialmente um único nó, sem Kubernetes.
 
 ## Ambiente local
 
@@ -31,7 +31,7 @@ O `docker-compose.yml` sobe a interface, o servidor, PostgreSQL 18.7 e Keycloak 
 
 ## Homologação
 
-**Situação:** a configuração e o roteiro existem e foram ensaiados em um ambiente descartável local. Nenhum servidor de homologação foi criado. Os dados que faltam estão em [Antes do primeiro deploy](#antes-do-primeiro-deploy).
+**Situação:** a configuração e o roteiro existem e foram ensaiados em um ambiente descartável local. Há também uma [homologação local persistente](#homologação-local-persistente). Nenhum servidor hospedado foi criado. Os dados que faltam estão em [Antes do primeiro deploy](#antes-do-primeiro-deploy).
 
 | Arquivo | Papel |
 |---|---|
@@ -41,6 +41,9 @@ O `docker-compose.yml` sobe a interface, o servidor, PostgreSQL 18.7 e Keycloak 
 | `scripts/staging-smoke.sh` | Confere um ambiente em execução, só com leituras |
 | `scripts/staging-db.sh` | Backup, verificação e restauração |
 | `scripts/staging-rehearsal.sh` | Ensaio completo e descartável |
+| `infrastructure/docker/staging-local.compose.yml` e `staging-local/` | O que a homologação local acrescenta: gateway HTTPS, Keycloak e receptor de e-mail |
+| `scripts/staging-local.sh` | Prepara, inicia e opera a homologação local |
+| `scripts/staging-local-check.sh` | Valida a homologação local em execução, inclusive backup e restauração |
 
 ### Ensaio local
 
@@ -134,6 +137,92 @@ Docker Desktop 29.10.2 no Windows 11, PostgreSQL 18.7, máquina compartilhada co
 | Ensaio inteiro | 103 s |
 
 Verificado: as 10 tabelas ficaram iguais à origem; a partida encerrada voltou com estado, placar, discos e eventos idênticos pela API; a partida em andamento voltou com todos os eventos do backup. Sem banco, a readiness respondeu 503 e a liveness 200. Foram recusados: volume existente, cópia alterada, senha errada e pasta dentro do repositório. Nenhuma senha apareceu nos logs.
+
+### Homologação local persistente
+
+É o mesmo `staging.compose.yml`, com o Keycloak de [pré-publicação](SEGURANCA.md#configuração-de-pré-publicação-do-keycloak-tarefa-66), um gateway HTTPS e um receptor de e-mail. Fica no projeto Compose `discstrike-staging-local`, guarda os dados entre reinícios e volta com o Docker Desktop. Não substitui a homologação hospedada.
+
+| Endereço | Uso |
+|---|---|
+| `https://play.loop-arena.localhost:8443` | Jogo |
+| `https://accounts.loop-arena.localhost:8443/realms/discstrike` | Identidade: só as rotas do login |
+| `https://mail.loop-arena.localhost:8443` | Caixa com os e-mails de cadastro e recuperação, com senha |
+
+Os navegadores levam os nomes `*.localhost` ao próprio computador, sem mudar o arquivo hosts. A porta 8443 só abre em `127.0.0.1`; nenhum outro serviço publica portas.
+
+#### Criar e operar
+
+No Git Bash, a partir da raiz do repositório (no PowerShell, use `& "C:\Program Files\Git\bin\bash.exe"` antes do script):
+
+```bash
+scripts/staging-local.sh init      # uma única vez; LOCAL_HTTPS_PORT=9443 escolhe outra porta
+scripts/staging-local.sh up        # inicia, ou atualiza para o código deste checkout
+scripts/staging-local.sh status
+scripts/staging-local-check.sh     # validação completa, de 3 a 5 minutos
+scripts/staging-local.sh compose logs server
+scripts/staging-local.sh compose stop
+```
+
+Tudo fica em `%LOCALAPPDATA%\loop-arena-staging`, fora do Git e com acesso só do usuário do Windows:
+
+| Item | Conteúdo |
+|---|---|
+| `staging.env` | Senhas geradas. A caixa de e-mail usa `LOCAL_MAILBOX_USER` e `LOCAL_MAILBOX_PASSWORD`; o administrador do Keycloak usa `PREPUB_KEYCLOAK_ADMIN_PASSWORD` |
+| `backup.pass` | Senha que cifra os backups |
+| `tls/` | CA, certificados e chaves deste ambiente |
+| `deploy/` | Cópia da configuração que os contêineres leem. Por isso o ambiente não depende do worktree que o criou |
+| `backups/` | Backups cifrados. Nada é apagado automaticamente |
+
+Os volumes `discstrike-staging-local-db` e `discstrike-staging-local-identity` são externos ao Compose, e `compose down --volumes` não os apaga. O `init` se recusa a substituir segredos ou volumes existentes. O realm só é importado na primeira execução. Para administrar o Keycloak, use `kcadm.sh` dentro do contêiner; o console não é publicado.
+
+#### Confiança no certificado
+
+A CA é criada pelo `init`, só pode assinar `loop-arena.localhost` e `mailpit`, e a chave dela é apagada logo depois. O servidor do jogo confia apenas nela; o Keycloak a soma às CAs públicas, para o envio de e-mail. Ela **não** é instalada no Windows. Os certificados valem 397 dias; para trocá-los, use `renew-certificates` e depois `up`.
+
+Para abrir no navegador, importe `tls\ca.crt` só em um perfil de teste:
+
+1. Abra o Chrome com um perfil separado: `& "C:\Program Files\Google\Chrome\Application\chrome.exe" --user-data-dir="$env:LOCALAPPDATA\loop-arena-staging\chrome-profile"`.
+2. Nesse perfil, abra `chrome://certificate-manager/localcerts/usercerts` e, em **Certificados confiáveis**, importe `%LOCALAPPDATA%\loop-arena-staging\tls\ca.crt`.
+3. Abra o endereço do jogo. Para criar uma conta, use um endereço fictício, como `pessoa@players.example.test`: a mensagem chega à caixa local.
+
+**Antivírus que inspeciona HTTPS:** nesta máquina, o Kaspersky Premium troca o certificado antes de o navegador recebê-lo e mostra uma página própria de bloqueio. Importar a CA no navegador não resolve sozinho. Quem administra o computador precisa decidir se exclui os três endereços acima da verificação de conexões encriptadas. Não use a opção de continuar mesmo assim nem desative a proteção inteira. O passo 2 e a abertura do jogo no Chrome ainda não foram confirmados por causa disso.
+
+Com `curl`, passe a CA em cada chamada: `curl --cacert <ca.crt> --ssl-revoke-best-effort https://play.loop-arena.localhost:8443/actuator/health`. A segunda opção só dispensa a lista de revogação, que uma CA local não publica.
+
+#### Rede
+
+- O gateway escreve os cabeçalhos `X-Forwarded-*` e apaga `X-Forwarded-Prefix`, `Forwarded`, `X-Real-IP` e `X-Original-*`. O Keycloak só aceita esses cabeçalhos do endereço fixo do gateway (`KC_PROXY_TRUSTED_ADDRESSES`), em uma rede interna própria.
+- Do Keycloak passam `auth`, `token`, `certs`, `logout`, a descoberta OIDC, `login-actions` e `resources`. Administração, realm `master`, console da conta, métricas e saúde respondem 404.
+- O servidor do jogo chega ao Keycloak pelo endereço público, pelo gateway e com TLS verificado. Só a rede que publica a porta tem saída para a internet.
+- Os logs do gateway não gravam a query string, que leva códigos e links.
+- Dentro da rede do Docker, o trecho entre o gateway e os serviços é HTTP.
+
+#### Recuperação
+
+O backup cobre os dois bancos. Para o da identidade, o `staging-db.sh` recebe o nome do banco e do serviço:
+
+```bash
+export BACKUP_PASSPHRASE_FILE="$LOCALAPPDATA/loop-arena-staging/backup.pass"
+scripts/staging-db.sh backup discstrike-staging-local "$LOCALAPPDATA/loop-arena-staging/backups"
+DATABASE=keycloak DATABASE_SERVICE=identity-postgres \
+  scripts/staging-db.sh backup discstrike-staging-local "$LOCALAPPDATA/loop-arena-staging/backups"
+```
+
+Faça os dois em seguida: uma conta criada entre eles pode existir em um banco e não no outro. Para restaurar, siga [Backup e restauração](#backup-e-restauração): pare `gateway`, `web`, `server` e `keycloak`, restaure cada banco em um volume novo, com `DATABASE=keycloak` e a senha `PREPUB_KEYCLOAK_DB_PASSWORD` para o da identidade, e mude `POSTGRES_VOLUME` e `IDENTITY_VOLUME` no `staging.env`.
+
+#### Resultado de 02/01/2027
+
+Windows 11, Docker Desktop 29.10.2, Keycloak 26.8.4 e PostgreSQL 18.7.
+
+| Verificação | Resultado |
+|---|---|
+| `staging-local-check.sh`, 206 s | Aprovado: HTTPS recusado sem a CA, rotas fechadas, cabeçalhos forjados ignorados, saúde, readiness, métricas só no loopback do servidor e logs sem senhas, links ou códigos |
+| Contas e partida, 7 testes | Aprovados: cookie Secure, confirmação de e-mail, logout nos dois lados, recuperação, bloqueio de 60 s depois de 5 erros e partida com eventos por `wss` |
+| Backup e restauração dos dois bancos | Todas as tabelas iguais à origem. Em uma cópia temporária do ambiente, as contas entraram e leram a mesma partida |
+| Firefox 162 em um contêiner, com a CA só nele | Cadastro, e-mail na caixa local, login, sala com `wss` e logout, sem erros no console. Sem a CA, o site foi recusado. Execução manual, sem script no repositório |
+| `compose down` seguido de `up`, 43 s | Contas, jogadores e eventos preservados |
+
+Isto não comprova domínio e certificado públicos, entrega por um provedor de e-mail real, rede externa nem operação em um servidor hospedado. Cada validação deixa no banco do jogo os jogadores e a partida sintéticos; as contas do Keycloak são removidas.
 
 ### Antes do primeiro deploy
 

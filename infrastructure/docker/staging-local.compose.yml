@@ -1,0 +1,161 @@
+# Persistent staging on one Windows machine, reachable only through loopback. Used by scripts/staging-local.sh together
+# with staging.compose.yml, from a copy outside the repository. Guide: docs/DEVOPS.md, "Homologação local persistente".
+# Adds what a hosted staging would get from outside: HTTPS gateway, identity provider and a mail receiver.
+name: discstrike-staging-local
+
+x-hardening: &hardening
+  restart: unless-stopped
+  # Changes with the certificates and the gateway files, so "up" recreates whoever reads them.
+  labels:
+    discstrike.revision: ${LOCAL_REVISION:?use scripts/staging-local.sh}
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: ${LOG_MAX_SIZE:-20m}
+      max-file: ${LOG_MAX_FILES:-10}
+
+services:
+  # The only service with a published port. Its port is the same inside and outside, so the server reaches the identity
+  # provider by the public address, with the same certificate.
+  gateway:
+    <<: *hardening
+    image: nginx:1.30.9-alpine-slim
+    user: nginx
+    environment:
+      HTTPS_PORT: ${LOCAL_HTTPS_PORT:?use scripts/staging-local.sh}
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+      NGINX_ENVSUBST_FILTER: "^(HTTPS_PORT|NGINX_LOCAL_RESOLVERS)$$"
+    ports:
+      - "127.0.0.1:${LOCAL_PUBLISHED_PORT:-${LOCAL_HTTPS_PORT}}:${LOCAL_HTTPS_PORT}"
+    volumes:
+      - ./staging-local/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./staging-local/gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${LOCAL_TLS_DIR:?use scripts/staging-local.sh}/gateway.crt:/run/tls/gateway.crt:ro
+      - ${LOCAL_TLS_DIR}/gateway.key:/run/tls/gateway.key:ro
+    networks:
+      front:
+        aliases: [play.loop-arena.localhost, accounts.loop-arena.localhost, mail.loop-arena.localhost]
+      backchannel:
+        aliases: [accounts.loop-arena.localhost]
+      app:
+      identity:
+        ipv4_address: ${LOCAL_IDENTITY_NETWORK:-10.213.87}.2
+      mail:
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  web:
+    ports: !reset []
+
+  server:
+    labels:
+      discstrike.revision: ${LOCAL_REVISION}
+    # Trusts only the CA of this environment, and no public one.
+    entrypoint:
+      - java
+      - -Djavax.net.ssl.trustStore=/run/tls/truststore.p12
+      - -Djavax.net.ssl.trustStoreType=PKCS12
+      - -jar
+      - application.jar
+    volumes:
+      - ${LOCAL_TLS_DIR}/truststore.p12:/run/tls/truststore.p12:ro
+    networks: [backchannel]
+    # The same limits of docs/DESEMPENHO.md.
+    cpus: 2
+    mem_limit: 2g
+
+  keycloak:
+    <<: *hardening
+    extends:
+      file: keycloak/prepublication/compose.yml
+      service: keycloak
+    environment:
+      KC_DB_URL: jdbc:postgresql://identity-postgres:5432/keycloak
+      KC_TRUSTSTORE_PATHS: /run/tls/ca.crt
+      # Forwarded headers count only when they come from the gateway.
+      KC_PROXY_TRUSTED_ADDRESSES: ${LOCAL_IDENTITY_NETWORK:-10.213.87}.2
+    ports: !reset []
+    volumes:
+      - ${LOCAL_TLS_DIR}/ca.crt:/run/tls/ca.crt:ro
+    networks:
+      identity:
+        # Only this network has the name used by the gateway, so its address is always the trusted one.
+        aliases: [identity-provider]
+      identity-data:
+      mail:
+    depends_on: !override
+      identity-postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    cpus: 2
+    mem_limit: 1536m
+
+  identity-postgres:
+    extends:
+      file: keycloak/prepublication/compose.yml
+      service: postgres
+    command: ["postgres", "-c", "log_timezone=UTC", "-c", "timezone=UTC", "-c", "log_error_verbosity=terse"]
+    networks: [identity-data]
+    stop_grace_period: 60s
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILES:-10}
+
+  # Receives every message and delivers none. They hold account links, so they stay in memory and the page has a password.
+  mailpit:
+    <<: *hardening
+    image: axllent/mailpit:v1.35.2
+    user: "1000:1000"
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+      MP_MAX_MESSAGES: "200"
+      MP_SMTP_AUTH: ${PREPUB_SMTP_USER}:${PREPUB_SMTP_PASSWORD}
+      MP_SMTP_TLS_CERT: /run/tls/smtp.crt
+      MP_SMTP_TLS_KEY: /run/tls/smtp.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_UI_AUTH: ${LOCAL_MAILBOX_USER:?use scripts/staging-local.sh}:${LOCAL_MAILBOX_PASSWORD:?use scripts/staging-local.sh}
+    volumes:
+      - ${LOCAL_TLS_DIR}/smtp.crt:/run/tls/smtp.crt:ro
+      - ${LOCAL_TLS_DIR}/smtp.key:/run/tls/smtp.key:ro
+    networks: [mail]
+    read_only: true
+    tmpfs:
+      - /tmp
+
+networks:
+  # Publishes the port; the only network with a route to the outside.
+  front:
+  app:
+    internal: true
+  backchannel:
+    internal: true
+  identity:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${LOCAL_IDENTITY_NETWORK:-10.213.87}.0/29
+          # Docker would otherwise take the address of the gateway service.
+          ip_range: ${LOCAL_IDENTITY_NETWORK:-10.213.87}.4/30
+  identity-data:
+    internal: true
+  mail:
+    internal: true
+
+volumes:
+  keycloak-db:
+    external: true
+    name: ${IDENTITY_VOLUME:?use scripts/staging-local.sh}
