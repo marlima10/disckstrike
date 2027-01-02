@@ -4,7 +4,8 @@ set -euo pipefail
 umask 077
 
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:18.7-trixie}"
-DATABASE=discstrike
+DATABASE="${DATABASE:-discstrike}"
+DATABASE_SERVICE="${DATABASE_SERVICE:-postgres}"
 RUN_LABEL=discstrike.restore.run
 # Identifies what this run creates. Names are not enough: another run may take the same one at any moment.
 RUN_ID="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
@@ -22,6 +23,8 @@ Uso: scripts/staging-db.sh <comando>
 Variáveis:
   BACKUP_PASSPHRASE_FILE   arquivo com a senha que cifra os backups (todos os comandos)
   DB_PASSWORD              senha do banco no volume novo (restore)
+  DATABASE                 banco e usuário dono dele (padrão: discstrike; no provedor de identidade: keycloak)
+  DATABASE_SERVICE         serviço do PostgreSQL no Compose (padrão: postgres; só no backup)
 HELP
 }
 
@@ -116,7 +119,7 @@ backup() {
         fail "a pasta $parent fica em um repositório Git. Guarde os backups fora dele."
     fi
     source="$(docker ps --quiet --filter "label=com.docker.compose.project=$project" \
-        --filter label=com.docker.compose.service=postgres)"
+        --filter "label=com.docker.compose.service=$DATABASE_SERVICE")"
     [[ -n "$source" ]] || fail "o projeto $project não tem um PostgreSQL em execução."
     target="$parent/$DATABASE-$(date -u +%Y%m%dT%H%M%SZ)"
     [[ ! -e "$target" ]] || fail "$target já existe."

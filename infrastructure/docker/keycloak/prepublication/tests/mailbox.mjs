@@ -4,9 +4,15 @@ import { CheckError } from './check.mjs';
 export const RECOVERY = /senha/i;
 const VERIFICATION = /verifi/i;
 const DEFAULT_SERVER = 'mailpit';
+// Only the persistent staging has a mailbox with an address and a password.
+const { MAILBOX_URL, MAILBOX_LOGIN } = process.env;
+const HEADERS = MAILBOX_LOGIN ? { Authorization: `Basic ${Buffer.from(MAILBOX_LOGIN).toString('base64')}` } : {};
 
 async function get(server, path) {
-  const response = await fetch(`http://${server}:8025/api/v1${path}`, { signal: AbortSignal.timeout(5_000) });
+  const response = await fetch(`${MAILBOX_URL ?? `http://${server}:8025`}/api/v1${path}`, {
+    headers: HEADERS,
+    signal: AbortSignal.timeout(5_000),
+  });
   if (!response.ok) throw new CheckError(`O receptor de e-mail respondeu ${response.status}.`);
   return response.json();
 }

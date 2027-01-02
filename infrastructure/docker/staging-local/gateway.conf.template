@@ -1,0 +1,104 @@
+# HTTPS for the game, the identity provider and the test mailbox of the local staging.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    '' '';
+}
+
+# A variable makes nginx resolve the names per request, so it starts before the services do.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+
+ssl_certificate /run/tls/gateway.crt;
+ssl_certificate_key /run/tls/gateway.key;
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_session_cache shared:tls:1m;
+ssl_session_tickets off;
+
+client_max_body_size 64k;
+
+proxy_http_version 1.1;
+proxy_connect_timeout 5s;
+# The STOMP heartbeat is 10 s, so an open WebSocket never stays silent this long.
+proxy_read_timeout 60s;
+# The login pages of Keycloak send long headers.
+proxy_buffer_size 16k;
+proxy_buffers 8 16k;
+proxy_set_header Host $http_host;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+# This is the first trusted proxy: it writes the headers below over what the browser sent, and an empty value removes
+# the header. Everything is served at the root, so no prefix is ever true.
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Host $http_host;
+proxy_set_header X-Forwarded-Port ${HTTPS_PORT};
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-Forwarded-Prefix "";
+proxy_set_header X-Forwarded-Access-Token "";
+proxy_set_header Forwarded "";
+proxy_set_header X-Real-IP "";
+proxy_set_header X-Original-Forwarded-For "";
+proxy_set_header X-Original-URL "";
+proxy_set_header X-Original-Method "";
+
+# Any other name does not even get a certificate.
+server {
+    listen ${HTTPS_PORT} ssl default_server;
+    ssl_reject_handshake on;
+}
+
+server {
+    listen ${HTTPS_PORT} ssl;
+    server_name play.loop-arena.localhost;
+    set $game http://web:8080;
+
+    location / {
+        proxy_pass $game;
+    }
+}
+
+# Only what the login needs. The administration, the master realm, the account console, metrics and health stay inside.
+server {
+    listen ${HTTPS_PORT} ssl;
+    server_name accounts.loop-arena.localhost;
+    set $identity http://identity-provider:8080;
+
+    # The path goes on as it was received, so nothing that another parser could read differently is accepted.
+    if ($request_uri ~* "^[^?]*(;|\.\.|%2e|%2f|%3b|%5c|%25)") {
+        return 404;
+    }
+
+    location ~ "^/realms/discstrike/(?:protocol/openid-connect/(?:auth|token|certs|logout)|\.well-known/openid-configuration)$" {
+        proxy_pass $identity;
+    }
+
+    location ^~ /realms/discstrike/login-actions/ {
+        proxy_pass $identity;
+    }
+
+    location ^~ /resources/ {
+        proxy_pass $identity;
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+# Mailpit asks for the password.
+server {
+    listen ${HTTPS_PORT} ssl;
+    server_name mail.loop-arena.localhost;
+    set $mailbox http://mailpit:8025;
+
+    location / {
+        proxy_pass $mailbox;
+    }
+}
+
+server {
+    listen 127.0.0.1:8081;
+    access_log off;
+
+    location / {
+        return 200;
+    }
+}
