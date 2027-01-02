@@ -53,3 +53,11 @@
 - [ ] 6.6 Antes da abertura pública: configurar e testar no Keycloak verificação de e-mail, recuperação de senha e bloqueio por tentativas (ADR 018).
 - [x] 6.4 Revisar documentação/contratos, resolver ou documentar pendências e resultados reais.
 - [ ] 6.5 Validar mudança OpenSpec, finalizar critérios de aceite; arquivar somente após aprovação e execução real.
+
+### Evidências do staging local persistente
+
+O [PR #85](https://github.com/marlima10/ProjectLoopArena/pull/85), integrado no commit `2bb3b44`, adicionou a [homologação local persistente](../../../docs/DEVOPS.md#homologação-local-persistente). Backend CI, Frontend CI, Smoke test, Dependency check e CodeQL passaram no PR.
+
+- **6.3 — [#39](https://github.com/marlima10/ProjectLoopArena/issues/39).** Validados HTTPS no loopback, liveness, readiness, métricas restritas, logs e persistência após reinício. Os bancos do jogo e do Keycloak foram restaurados em volumes novos. As tabelas conferiram e o ambiente restaurado permitiu autenticar e consultar a mesma partida. A validação em host de staging externo e a definição de RPO/RTO seguem pendentes.
+- **6.6 — [#78](https://github.com/marlima10/ProjectLoopArena/issues/78).** Sete testes funcionais no staging local cobriram confirmação de e-mail, recuperação com mensagem uniforme, bloqueio temporário, sessão com cookie Secure, logout e eventos de partida por WSS. O envio usou SMTP local autenticado com TLS. A abertura pública depende da política de privacidade das contas, da regra de senha, dos limites do proxy e da validação com domínio HTTPS e SMTP externo. Consulte [SEGURANCA.md](../../../docs/SEGURANCA.md#homologação-local).
+- **6.5 — [#41](https://github.com/marlima10/ProjectLoopArena/issues/41).** As evidências locais e os resultados do PR integram o aceite. A conclusão da fase e o arquivamento aguardam a validação hospedada e as pendências de pré-publicação.
